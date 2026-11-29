@@ -1,6 +1,6 @@
 import { isAxiosError } from 'axios'
 import { request } from './request'
-import type { Project } from '@/types/project'
+import type { Project, ProjectMember } from '@/types/project'
 
 interface ApiResponse<T> {
   code: number
@@ -28,6 +28,9 @@ async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
 export const getProjects = (signal?: AbortSignal) => get<Project[]>('/projects', signal)
 export const getProject = (id: number, signal?: AbortSignal) =>
   get<Project>(`/projects/${id}`, signal)
+/** 有效项目成员；项目成员页与任务页共用同一份契约。 */
+export const getProjectMembers = (projectId: number, signal?: AbortSignal) =>
+  get<ProjectMember[]>(`/projects/${projectId}/members`, signal)
 export function projectError(error: unknown) {
   if (error instanceof ProjectRequestError) return error
   if (isAxiosError(error)) {
