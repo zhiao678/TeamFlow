@@ -1,27 +1,16 @@
 <script setup lang="ts">
-import { ref, onMounted, onBeforeUnmount } from 'vue'
-import { getProjects, projectError } from '@/api/projects'
-import type { Project } from '@/types/project'
-const projects = ref<Project[]>([])
-const loading = ref(true)
-const error = ref('')
-let controller: AbortController | undefined
-async function load() {
-  controller?.abort()
-  const current = new AbortController()
-  controller = current
-  loading.value = true
-  error.value = ''
-  try {
-    projects.value = await getProjects(current.signal)
-  } catch (cause) {
-    if (!current.signal.aborted) error.value = projectError(cause).message
-  } finally {
-    if (!current.signal.aborted) loading.value = false
-  }
-}
-onMounted(load)
-onBeforeUnmount(() => controller?.abort())
+import { getProjects } from '@/api/projects'
+import { useTeamRead } from '@/composables/useTeamRead'
+import { projectRoleLabels } from '@/types/project'
+import ProjectReadError from './ProjectReadError.vue'
+
+const {
+  data: projects,
+  loading,
+  error,
+  status,
+  reload,
+} = useTeamRead(() => 'projects', getProjects)
 </script>
 <template>
   <div class="page-heading">
@@ -30,18 +19,14 @@ onBeforeUnmount(() => controller?.abort())
       <h1>项目</h1>
       <p>查看团队项目，进入详情了解项目进展。</p>
     </div>
-    <el-button :loading="loading" @click="load">刷新列表</el-button>
+    <el-button :loading="loading" @click="reload">刷新列表</el-button>
   </div>
   <section v-if="loading" class="panel project-section" role="status" aria-label="正在加载项目">
     <el-skeleton :rows="5" animated />
     <p>正在加载项目…</p>
   </section>
-  <section v-else-if="error" class="panel project-section" role="alert">
-    <h2>项目加载失败</h2>
-    <p>{{ error }}</p>
-    <el-button type="primary" @click="load">重新加载</el-button>
-  </section>
-  <section v-else-if="!projects.length" class="panel"><el-empty description="暂无项目" /></section>
+  <ProjectReadError v-else-if="error" :status="status" :message="error" @retry="reload" />
+  <section v-else-if="!projects?.length" class="panel"><el-empty description="暂无项目" /></section>
   <template v-else>
     <p class="project-count">共 {{ projects.length }} 个项目</p>
     <div class="project-grid">
@@ -59,8 +44,13 @@ onBeforeUnmount(() => controller?.abort())
         </div>
         <h2>{{ project.name }}</h2>
         <p>{{ project.description || '暂无项目描述' }}</p>
+        <p>
+          {{ project.memberCount }} 位成员 · 我的角色：{{
+            projectRoleLabels[project.currentUserRole]
+          }}
+        </p>
         <div class="project-footer">
-          <span>创建者 · {{ project.ownerDisplayName }}</span
+          <span>负责人 · {{ project.ownerDisplayName }}</span
           ><span>{{ project.updatedAt.slice(0, 10) }}</span>
         </div>
         <span class="project-enter">查看项目 →</span>

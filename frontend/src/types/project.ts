@@ -1,4 +1,15 @@
+export type ProjectRole = 'ADMIN' | 'MEMBER'
+
+export const projectRoleLabels: Record<ProjectRole, string> = {
+  ADMIN: '管理员',
+  MEMBER: '普通成员',
+}
+
 export interface Project {
+  recruitmentId: number
+  recruitmentTitle: string
+  memberCount: number
+  currentUserRole: ProjectRole
   id: number
   name: string
   description: string | null
@@ -14,7 +25,7 @@ export interface ProjectMember {
   id: number
   displayName: string
   avatarUrl: string | null
-  projectRole: 'ADMIN' | 'MEMBER'
+  projectRole: ProjectRole
   teamRole: string | null
   joinedAt: string
 }

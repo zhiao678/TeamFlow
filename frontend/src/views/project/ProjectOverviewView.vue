@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { Project } from '@/types/project'
+import { projectRoleLabels, type Project } from '@/types/project'
 defineProps<{ project: Project }>()
 </script>
 <template>
@@ -8,7 +8,23 @@ defineProps<{ project: Project }>()
     <p class="project-description">{{ project.description || '暂无项目描述' }}</p>
     <dl class="project-facts">
       <div>
-        <dt>创建者</dt>
+        <dt>来源招募</dt>
+        <dd>
+          <RouterLink :to="{ name: 'recruitment-detail', params: { id: project.recruitmentId } }">{{
+            project.recruitmentTitle
+          }}</RouterLink>
+        </dd>
+      </div>
+      <div>
+        <dt>有效成员</dt>
+        <dd>{{ project.memberCount }} 人</dd>
+      </div>
+      <div>
+        <dt>我的项目角色</dt>
+        <dd>{{ projectRoleLabels[project.currentUserRole] }}</dd>
+      </div>
+      <div>
+        <dt>负责人</dt>
         <dd>{{ project.ownerDisplayName }}</dd>
       </div>
       <div>

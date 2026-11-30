@@ -63,7 +63,24 @@
   margin: 6px 0 0;
   overflow-wrap: anywhere;
 }
-.project-owner {
+.project-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.project-members {
+  list-style: none;
+  padding: 0;
+  margin-bottom: 0;
+}
+.project-member + .project-member {
+  border-top: 1px solid #dce3ef;
+}
+.project-member p {
+  margin: 4px 0;
+}
+.project-member {
+  overflow-wrap: anywhere;
   display: flex;
   gap: 16px;
   align-items: center;
