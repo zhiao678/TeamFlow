@@ -212,6 +212,45 @@ CREATE TABLE message (
     FOREIGN KEY (source_recruitment_id) REFERENCES recruitment (id)
 );
 
+CREATE TABLE conversation_attachment (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    conversation_id BIGINT NOT NULL,
+    uploader_id BIGINT NOT NULL,
+    client_upload_id VARCHAR(64) NOT NULL,
+    original_name VARCHAR(255) NOT NULL,
+    storage_key VARCHAR(128) NOT NULL,
+    content_type VARCHAR(100) NOT NULL,
+    sha256 CHAR(64) NOT NULL,
+    size_bytes BIGINT NOT NULL,
+    width INT NOT NULL,
+    height INT NOT NULL,
+    status VARCHAR(20) NOT NULL DEFAULT 'UPLOADED',
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    attached_at TIMESTAMP,
+    UNIQUE (conversation_id, uploader_id, client_upload_id),
+    UNIQUE (storage_key),
+    UNIQUE (conversation_id, id),
+    CHECK (status IN ('UPLOADED', 'ATTACHED', 'EXPIRED')),
+    CHECK (size_bytes BETWEEN 1 AND 10485760),
+    CHECK (width > 0 AND height > 0 AND width * height <= 20000000),
+    CHECK (content_type IN ('image/jpeg', 'image/png', 'image/webp')),
+    FOREIGN KEY (conversation_id) REFERENCES conversation (id),
+    FOREIGN KEY (uploader_id) REFERENCES `user` (id)
+);
+
+CREATE TABLE message_attachment (
+    conversation_id BIGINT NOT NULL,
+    message_id BIGINT NOT NULL,
+    attachment_id BIGINT NOT NULL,
+    sort_order INT NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (conversation_id, message_id, sort_order),
+    UNIQUE (attachment_id),
+    CHECK (sort_order < 9),
+    FOREIGN KEY (conversation_id, message_id) REFERENCES message (conversation_id, id),
+    FOREIGN KEY (conversation_id, attachment_id) REFERENCES conversation_attachment (conversation_id, id)
+);
+
 ALTER TABLE conversation_member
     ADD CONSTRAINT fk_conversation_member_read_message
     FOREIGN KEY (conversation_id, last_read_message_id) REFERENCES message (conversation_id, id);

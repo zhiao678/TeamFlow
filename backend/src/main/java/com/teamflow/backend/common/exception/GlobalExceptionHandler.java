@@ -12,6 +12,7 @@ import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
 
 import java.util.stream.Collectors;
 
@@ -63,6 +64,11 @@ public class GlobalExceptionHandler {
     })
     public ResponseEntity<Result<Void>> handleInvalidRequest(Exception exception) {
         return invalidRequest("request parameters or body are invalid");
+    }
+
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    public ResponseEntity<Result<Void>> handleMaxUploadSizeExceeded(MaxUploadSizeExceededException exception) {
+        return invalidRequest("uploaded file exceeds the configured size limit");
     }
 
     @ExceptionHandler(Exception.class)

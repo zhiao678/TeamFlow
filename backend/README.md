@@ -34,7 +34,7 @@ cd backend
 SOURCE C:/path/to/TeamFlow/database/recruitment-init.sql;
 ```
 
-脚本会创建并使用 `teamflow_recruitment` 数据库，包含用户、招募、项目、任务、会话、通知和管理审核共 22 张表及演示数据。完整字段、约束和事务设计见 ER 文档。
+脚本会创建并使用 `teamflow_recruitment` 数据库，包含用户、招募、项目、任务、会话、聊天附件、通知和管理审核共 24 张表及演示数据。完整字段、约束和事务设计见 ER 文档。
 
 已有招募库本周使用增量升级脚本，在 MySQL 客户端先选择目标数据库再执行。
 
@@ -43,6 +43,7 @@ USE teamflow_recruitment;
 SOURCE C:/path/to/TeamFlow/database/migrations/20261112-application-member-exit.sql;
 SOURCE C:/path/to/TeamFlow/database/migrations/20261127-project-foundation.sql;
 SOURCE C:/path/to/TeamFlow/database/migrations/20261128-project-task.sql;
+SOURCE C:/path/to/TeamFlow/database/migrations/20261204-conversation-attachments.sql;
 ```
 
 完整初始化脚本 `database/recruitment-init.sql` 会删除并重建数据库中的同名开发表，用于可重置开发库。增量脚本保留已有数据。项目 foundation migration 创建 `project` 与 `project_member`，不会迁移或删除旧 `teamflow` 数据库。
@@ -78,6 +79,10 @@ jdbc:mysql://localhost:3306/teamflow_recruitment
 ```
 
 数据库密码和 JWT 密钥不得写入配置文件或提交到仓库。
+
+聊天图片附件默认写入操作系统临时目录下的 `teamflow-private-attachments` 私有目录。可通过 `ATTACHMENT_LOCAL_ROOT` 指定开发目录；生产环境应替换为私有 MinIO/S3 兼容存储实现，不要把附件目录放在静态资源目录或公开对象桶中。
+
+聊天附件上传 `POST /api/conversations/{conversationId}/attachments`，私有图片内容由 `GET /api/conversation-attachments/{attachmentId}/content` 读取。接口字段、上传限制和权限规则见[聊天优化交接约定](../docs/chat-optimization-handoff.md)。
 
 ## 运行测试
 

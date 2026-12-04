@@ -12,4 +12,5 @@
 - [完整 ER 与后续数据设计](docs/recruitment-er.md)
 - [成队与队伍群交接说明](docs/team-formation-handoff.md)
 - [项目任务接口与交接](docs/project-tasks-handoff.md)
+- [聊天优化交接约定](docs/chat-optimization-handoff.md)
 
