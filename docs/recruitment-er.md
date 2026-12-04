@@ -1,6 +1,6 @@
 # 招募平台 ER 设计
 
-本文与 `database/recruitment-init.sql` 对齐，共 22 张表。成队后自动建立项目，项目任务关系见第 9 节。MySQL 8.0.16 及以上版本支持表结构中的 CHECK 约束。初始化用于可重置的开发库，已有库按后端 README 中的顺序增量升级。
+本文与 `database/recruitment-init.sql` 对齐，共 24 张表。成队后自动建立项目，项目任务关系见第 9 节；聊天图片附件关系见第 10 节。MySQL 8.0.16 及以上版本支持表结构中的 CHECK 约束。初始化用于可重置的开发库，已有库按后端 README 中的顺序增量升级。
 
 ## 1. 完整实体关系
 
@@ -135,6 +135,10 @@ erDiagram
     USER ||--o{ CONVERSATION_MEMBER : participates
     CONVERSATION_MEMBER ||--o{ MESSAGE : sends
     MESSAGE o|--o{ CONVERSATION_MEMBER : read_position
+    CONVERSATION ||--o{ CONVERSATION_ATTACHMENT : contains
+    USER ||--o{ CONVERSATION_ATTACHMENT : uploads
+    MESSAGE ||--o{ MESSAGE_ATTACHMENT : has
+    CONVERSATION_ATTACHMENT ||--o| MESSAGE_ATTACHMENT : attached
     RECRUITMENT o|--o{ MESSAGE : source
     USER ||--o{ USER_BLOCK : blocks
     USER ||--o{ USER_BLOCK : blocked
@@ -193,6 +197,29 @@ erDiagram
         bigint source_recruitment_id FK
         varchar content
         varchar status
+        datetime created_at
+    }
+    CONVERSATION_ATTACHMENT {
+        bigint id PK
+        bigint conversation_id FK
+        bigint uploader_id FK
+        varchar client_upload_id
+        varchar original_name
+        varchar storage_key UK
+        varchar content_type
+        char sha256
+        bigint size_bytes
+        int width
+        int height
+        varchar status
+        datetime created_at
+        datetime attached_at
+    }
+    MESSAGE_ATTACHMENT {
+        bigint conversation_id PK, FK
+        bigint message_id PK, FK
+        bigint attachment_id UK, FK
+        smallint sort_order PK
         datetime created_at
     }
     USER_BLOCK {
@@ -515,3 +542,11 @@ erDiagram
 project.recruitment_id 唯一，project_member 的 project_id 与 user_id 组合唯一。project_task 包含项目 ID、创建者、可空负责人、标题、描述、状态、优先级、截止时间、完成时间和创建更新时间。创建者和负责人使用项目与用户组合外键引用 project_member，保留历史记录。
 
 任务状态初始为 TODO，优先级默认 MEDIUM。CHECK 限定状态、优先级与完成时间的一致性。服务层检查队伍与项目成员双 ACTIVE，写事务锁定招募后重新读取角色和指派对象。任务按项目创建时间分页，索引覆盖状态、负责人、优先级和截止时间筛选。项目任务迁移为 `database/migrations/20261128-project-task.sql`。[任务接口与迁移说明](project-tasks-handoff.md)
+
+## 10. 聊天图片附件
+
+`conversation_attachment` 保存会话、上传者、客户端上传幂等键、原始文件名、随机存储 key、经文件内容校验的 MIME、SHA-256、字节大小、图片宽高、状态和时间。唯一约束 `(conversation_id, uploader_id, client_upload_id)` 支持同文件重试；超期未关联消息的 UPLOADED 记录转为 EXPIRED，后台清理对象。
+
+`message_attachment` 使用 conversation_id 与 message_id 复合引用消息，并使用 conversation_id 与 attachment_id 复合引用附件，数据库保证消息和图片属于同一会话。attachment_id 唯一，保证一个上传附件最多绑定一条消息；sort_order 保留一条消息内的图片显示顺序。
+
+不放宽现有 `message.content` 非空和非空白约束。纯图片消息通过新增 message_type 标记，并在 content 保存 `[图片]` 兼容占位值；历史消息默认 TEXT。新增 migration 为 `database/migrations/20261204-conversation-attachments.sql`。开发环境可配置仓库外私有本地目录，生产环境必须使用私有对象存储。[聊天优化契约](chat-optimization-handoff.md)
