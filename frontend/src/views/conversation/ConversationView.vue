@@ -4,6 +4,8 @@ import { useRoute } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useConversation } from '@/composables/useConversation'
 import { teamRoutePath } from '@/router/team-routes'
+import { createMessageDraft } from '@/utils/conversation-messages'
+import type { SendMessageInput } from '@/types/conversation'
 const route = useRoute(),
   auth = useAuthStore()
 const id = computed(() => (/^\d+$/.test(String(route.params.id)) ? Number(route.params.id) : NaN))
@@ -14,17 +16,19 @@ const visible = computed(() => atBottom.value && documentVisible.value)
 const chat = useConversation(id, visible)
 const content = ref(''),
   formError = ref(''),
-  includeSource = ref(true)
+  includeSource = ref(true),
+  submittedDraft = ref<SendMessageInput>()
 const sourceId = computed(() => {
   const n = Number(route.query.sourceRecruitmentId)
   return Number.isSafeInteger(n) && n > 0 ? n : undefined
 })
+const composerSource = computed(() => (includeSource.value ? sourceId.value : undefined))
 const title = computed(() =>
   chat.conversation.value?.type === 'TEAM'
     ? `队伍群 · 招募 #${chat.conversation.value.recruitmentId}`
     : chat.conversation.value?.otherUserDisplayName || '聊天',
 )
-const sending = computed(() => chat.outgoing.value.some((item) => item.state === 'sending'))
+const { sending } = chat
 function checkScroll() {
   const el = scroller.value
   atBottom.value = !!el && el.scrollHeight - el.scrollTop - el.clientHeight < 32
@@ -53,16 +57,33 @@ async function send() {
   if (sending.value || !chat.canSend.value) return
   formError.value = ''
   try {
-    const text = content.value
-    const promise = chat.send(text, includeSource.value ? sourceId.value : undefined)
-    content.value = ''
-    atBottom.value = true
-    await bottom()
-    await promise
+    const previous = submittedDraft.value
+    const draft =
+      previous?.content === content.value && previous.sourceRecruitmentId === composerSource.value
+        ? previous
+        : createMessageDraft(content.value, composerSource.value)
+    submittedDraft.value = draft
+    await chat.send(draft)
   } catch (cause) {
     formError.value = cause instanceof Error ? cause.message : '无法发送消息'
   }
 }
+watch(
+  () =>
+    submittedDraft.value &&
+    chat.messages.value.some(
+      (row) =>
+        row.senderId === auth.user?.id &&
+        row.clientMessageId === submittedDraft.value?.clientMessageId,
+    ),
+  (confirmed) => {
+    const draft = submittedDraft.value
+    if (!confirmed || !draft) return
+    if (content.value === draft.content && composerSource.value === draft.sourceRecruitmentId)
+      content.value = ''
+    submittedDraft.value = undefined
+  },
+)
 watch(
   () => [route.params.id, auth.token],
   () => {
@@ -70,6 +91,7 @@ watch(
     formError.value = ''
     includeSource.value = true
     atBottom.value = true
+    submittedDraft.value = undefined
   },
 )
 watch(

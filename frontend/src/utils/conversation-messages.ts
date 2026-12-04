@@ -1,11 +1,19 @@
 import type { ConversationMessage, SendMessageInput } from '@/types/conversation'
 
-/** 创建一次后保存此对象，重试时不能重新调用本方法或改变原消息正文。 */
+/** attachmentIds 只接收已上传的附件，顺序由发件人选择。 */
 export function createMessageDraft(
   content: string,
   sourceRecruitmentId?: number,
+  attachmentIds: readonly number[] = [],
 ): SendMessageInput {
-  if (!content.trim() || content.length > 2000) throw new Error('消息必须为 1–2000 字符的非空文本')
+  if (content.length > 2000 || (!content.trim() && !attachmentIds.length))
+    throw new Error('请输入消息或选择图片，文字最多 2000 字符')
+  if (
+    attachmentIds.length > 9 ||
+    attachmentIds.some((id) => !Number.isSafeInteger(id) || id <= 0) ||
+    new Set(attachmentIds).size !== attachmentIds.length
+  )
+    throw new Error('每条消息最多可关联 9 个不同的有效图片附件')
   if (
     sourceRecruitmentId !== undefined &&
     (!Number.isSafeInteger(sourceRecruitmentId) || sourceRecruitmentId <= 0)
@@ -15,6 +23,7 @@ export function createMessageDraft(
     clientMessageId: crypto.randomUUID(),
     content,
     ...(sourceRecruitmentId === undefined ? {} : { sourceRecruitmentId }),
+    ...(attachmentIds.length ? { attachmentIds: [...attachmentIds] } : {}),
   }
 }
 /** 历史、轮询和发送结果共用；只合并同一会话，按服务端 ID 去重、升序排列。 */

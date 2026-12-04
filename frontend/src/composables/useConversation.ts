@@ -5,7 +5,7 @@ import { useAuthStore } from '@/stores/auth'
 import { useConversationsStore } from '@/stores/conversations'
 import { useTeamSyncStore } from '@/stores/team-sync'
 import { teamErrorMessage, teamErrorStatus } from '@/api/team-result'
-import { createMessageDraft, mergeConversationMessages } from '@/utils/conversation-messages'
+import { mergeConversationMessages } from '@/utils/conversation-messages'
 import type { ConversationMessage, SendMessageInput } from '@/types/conversation'
 
 export interface OutgoingMessage {
@@ -23,7 +23,8 @@ export function useConversation(id: Ref<number>, visible: Ref<boolean>) {
   const loading = ref(false),
     historyLoading = ref(false),
     polling = ref(false),
-    reading = ref(false)
+    reading = ref(false),
+    sending = ref(false)
   const error = ref(''),
     historyError = ref(''),
     pollError = ref(''),
@@ -39,6 +40,7 @@ export function useConversation(id: Ref<number>, visible: Ref<boolean>) {
       !error.value &&
       !denied.value &&
       !sendBlocked.value &&
+      !!sessionToken.value &&
       conversation.value?.status === 'ACTIVE',
   )
   let epoch = 0,
@@ -60,14 +62,23 @@ export function useConversation(id: Ref<number>, visible: Ref<boolean>) {
     )
     outgoing.value = outgoing.value.filter((item) => !ids.has(item.input.clientMessageId))
   }
-  function revoke(cause: unknown) {
-    if (![401, 403, 404].includes(teamErrorStatus(cause) ?? 0)) return false
+  function denyAccess(message: string) {
+    epoch++
     denied.value = true
     messages.value = []
     outgoing.value = []
-    error.value = teamErrorMessage(cause)
+    loading.value = false
+    historyLoading.value = false
+    polling.value = false
+    reading.value = false
+    sending.value = false
+    error.value = message
     clearTimeout(timer)
     controller.abort()
+  }
+  function revoke(cause: unknown) {
+    if (![401, 403, 404].includes(teamErrorStatus(cause) ?? 0)) return false
+    denyAccess(teamErrorMessage(cause))
     conversations.remove(id.value)
     void conversations.refresh()
     return true
@@ -153,6 +164,7 @@ export function useConversation(id: Ref<number>, visible: Ref<boolean>) {
     }, 4000)
   }
   async function reload(preservePending = true) {
+    if (preservePending && sending.value) return
     const run = ++epoch
     clearTimeout(timer)
     controller.abort()
@@ -165,6 +177,7 @@ export function useConversation(id: Ref<number>, visible: Ref<boolean>) {
     polling.value = false
     historyLoading.value = false
     reading.value = false
+    sending.value = false
     error.value = ''
     historyError.value = ''
     pollError.value = ''
@@ -231,18 +244,34 @@ export function useConversation(id: Ref<number>, visible: Ref<boolean>) {
     }
   }
   async function deliver(input: SendMessageInput) {
-    if (!canSend.value || outgoing.value.some((item) => item.state === 'sending')) return
+    if (
+      !canSend.value ||
+      sending.value ||
+      messages.value.some(
+        (row) => row.senderId === auth.user?.id && row.clientMessageId === input.clientMessageId,
+      )
+    )
+      return
     const run = epoch
+    const conversationId = id.value
     let row = outgoing.value.find((item) => item.input.clientMessageId === input.clientMessageId)
     if (!row) {
-      row = { input: { ...input }, state: 'sending', error: '' }
+      row = {
+        input: {
+          ...input,
+          ...(input.attachmentIds?.length ? { attachmentIds: [...input.attachmentIds] } : {}),
+        },
+        state: 'sending',
+        error: '',
+      }
       outgoing.value.push(row)
     } else {
       row.state = 'sending'
       row.error = ''
     }
+    sending.value = true
     try {
-      const message = await sendMessage(id.value, { ...row.input })
+      const message = await sendMessage(conversationId, row.input, controller.signal)
       if (!active(run)) return
       merge([message])
       // 发送回执不推进读取游标，避免漏掉并发到达的其他消息。
@@ -265,10 +294,12 @@ export function useConversation(id: Ref<number>, visible: Ref<boolean>) {
       if (teamErrorStatus(cause) === 409) {
         void conversations.refresh()
       }
+    } finally {
+      if (active(run)) sending.value = false
     }
   }
-  function send(content: string, sourceRecruitmentId?: number) {
-    return deliver(createMessageDraft(content, sourceRecruitmentId))
+  function retry(row: OutgoingMessage) {
+    if (row.state === 'failed' && outgoing.value.includes(row)) return deliver(row.input)
   }
   function visibilityChanged() {
     clearTimeout(timer)
@@ -282,7 +313,7 @@ export function useConversation(id: Ref<number>, visible: Ref<boolean>) {
     () => {
       void reload(false)
     },
-    { immediate: true },
+    { immediate: true, flush: 'sync' },
   )
   watch(visible, (value) => {
     if (value) void markVisibleRead()
@@ -294,12 +325,7 @@ export function useConversation(id: Ref<number>, visible: Ref<boolean>) {
       void conversations.refresh().then(() => {
         if (!active(run)) return
         if (!conversation.value && conversations.loaded && !conversations.error) {
-          denied.value = true
-          error.value = '成员或会话资格已变化，请返回会话列表。'
-          messages.value = []
-          outgoing.value = []
-          clearTimeout(timer)
-          controller.abort()
+          denyAccess('成员或会话资格已变化，请返回会话列表。')
         }
       })
     },
@@ -318,6 +344,7 @@ export function useConversation(id: Ref<number>, visible: Ref<boolean>) {
     historyLoading,
     polling,
     reading,
+    sending,
     error,
     historyError,
     pollError,
@@ -331,8 +358,8 @@ export function useConversation(id: Ref<number>, visible: Ref<boolean>) {
     reload,
     poll,
     loadOlder,
-    send,
-    retry: (row: OutgoingMessage) => deliver(row.input),
+    send: deliver,
+    retry,
     markVisibleRead,
   }
 }
