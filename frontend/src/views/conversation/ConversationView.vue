@@ -270,6 +270,17 @@ function jumpToLatest() {
   void scrollToBottom()
 }
 
+/** 等一帧真实布局：Element Plus 按钮换成文本、字体与图片解码都可能晚于 nextTick。 */
+function nextFrame(): Promise<void> {
+  return new Promise((resolve) => {
+    if (typeof requestAnimationFrame !== 'function') {
+      resolve()
+      return
+    }
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+  })
+}
+
 async function older() {
   const el = scroller.value
   if (!el || chat.historyLoading.value) return
@@ -282,9 +293,16 @@ async function older() {
   await nextTick()
   if (conversationId !== id.value || !scroller.value) return
   const target = scroller.value
+  savedAnchorId = anchor.id
+  savedAnchorOffset = anchor.offset
   if (!restoreAnchor(target, anchor.id, anchor.offset)) {
     target.scrollTop = prevScrollTop + (target.scrollHeight - prevScrollHeight)
   }
+  // 顶部「加载更早消息」按钮会在渲染后换成「已到历史消息起点」，高度变化会让
+  // 首帧校正过的位置再偏一次；等布局稳定后按同一锚点补校正一次。
+  await nextFrame()
+  if (conversationId !== id.value || !scroller.value) return
+  restoreAnchor(scroller.value, anchor.id, anchor.offset)
   checkScroll()
 }
 
