@@ -301,6 +301,16 @@ export function useConversation(id: Ref<number>, visible: Ref<boolean>) {
   function retry(row: OutgoingMessage) {
     if (row.state === 'failed' && outgoing.value.includes(row)) return deliver(row.input)
   }
+  function handleAttachmentUploadForbidden() {
+    if (disposed || denied.value || !sessionToken.value) return
+    sendBlocked.value = true
+    void poll()
+  }
+  function handleAttachmentReadForbidden(cause: unknown) {
+    if (disposed || denied.value || !sessionToken.value) return false
+    if (teamErrorStatus(cause) !== 403) return false
+    return revoke(cause)
+  }
   function visibilityChanged() {
     clearTimeout(timer)
     if (document.visibilityState === 'visible') {
@@ -361,5 +371,7 @@ export function useConversation(id: Ref<number>, visible: Ref<boolean>) {
     send: deliver,
     retry,
     markVisibleRead,
+    handleAttachmentUploadForbidden,
+    handleAttachmentReadForbidden,
   }
 }

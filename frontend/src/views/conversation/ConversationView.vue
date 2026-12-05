@@ -2,17 +2,33 @@
 import { computed, nextTick, onMounted, onScopeDispose, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
-import { useConversation } from '@/composables/useConversation'
+import { useConversationsStore } from '@/stores/conversations'
+import { useConversation, type OutgoingMessage } from '@/composables/useConversation'
+import { useImageAttachmentsDraft } from '@/composables/useImageAttachmentsDraft'
+import { useConversationAttachmentLoader } from '@/composables/useConversationAttachmentLoader'
 import { teamRoutePath } from '@/router/team-routes'
 import { createMessageDraft } from '@/utils/conversation-messages'
 import { countMessagesAfter, getMessageDateKey, isNearBottom } from '@/utils/chat-scroll'
+import {
+  IMAGE_FILE_ACCEPT,
+  MAX_IMAGE_ATTACHMENTS,
+  sameAttachmentIds,
+} from '@/utils/chat-attachments'
 import ChatMessageItem from '@/components/conversation/ChatMessageItem.vue'
-import ChatOutgoingItem from '@/components/conversation/ChatOutgoingItem.vue'
+import ChatOutgoingItem, {
+  type OutgoingAttachmentPreview,
+} from '@/components/conversation/ChatOutgoingItem.vue'
 import ChatComposer from '@/components/conversation/ChatComposer.vue'
-import type { SendMessageInput } from '@/types/conversation'
+import ChatImageDraftBar from '@/components/conversation/ChatImageDraftBar.vue'
+import ChatMessageAttachments from '@/components/conversation/ChatMessageAttachments.vue'
+import ChatImageLightbox, {
+  type LightboxSlide,
+} from '@/components/conversation/ChatImageLightbox.vue'
+import type { MessageAttachment, SendMessageInput } from '@/types/conversation'
 
 const route = useRoute(),
-  auth = useAuthStore()
+  auth = useAuthStore(),
+  conversations = useConversationsStore()
 
 const id = computed(() => (/^\d+$/.test(String(route.params.id)) ? Number(route.params.id) : NaN))
 const scroller = ref<HTMLElement>()
@@ -84,6 +100,115 @@ const showEntryUnreadBanner = computed(
     !chat.error.value,
 )
 const { sending } = chat
+
+const imageFileInputRef = ref<HTMLInputElement>()
+const imageDraft = useImageAttachmentsDraft(id, {
+  locked: sending,
+  onUploadForbidden: () => chat.handleAttachmentUploadForbidden(),
+  onUploadNotFound: () => {
+    void chat.poll()
+  },
+  onConversationReadOnly: () => {
+    void conversations.refresh()
+  },
+})
+const attachmentLoader = useConversationAttachmentLoader(id, {
+  onForbidden: (cause) => {
+    closeLightbox()
+    imageDraft.clear(true)
+    chat.handleAttachmentReadForbidden(cause)
+  },
+})
+const attachmentLoaderView = {
+  getEntry: attachmentLoader.getEntry,
+  requestLoad: attachmentLoader.requestLoad,
+  retryLoad: attachmentLoader.retryLoad,
+  markDecodeError: attachmentLoader.markDecodeError,
+}
+
+const showDraftBar = computed(
+  () => imageDraft.hasItems.value || Boolean(imageDraft.validationNotice.value),
+)
+const canPickImages = computed(
+  () => chat.canSend.value && !sending.value && imageDraft.remainingSlots.value > 0,
+)
+
+const lightboxOpen = ref(false)
+const lightboxSlides = ref<LightboxSlide[]>([])
+const lightboxIndex = ref(0)
+
+function closeLightbox() {
+  lightboxOpen.value = false
+  lightboxSlides.value = []
+  lightboxIndex.value = 0
+}
+
+function openAttachmentLightbox(payload: { attachments: MessageAttachment[]; index: number }) {
+  if (!payload.attachments.length) return
+  lightboxSlides.value = payload.attachments.map((attachment) => ({
+    key: `att-${attachment.id}`,
+    name: attachment.originalName || `图片 #${attachment.id}`,
+    attachmentId: attachment.id,
+    width: attachment.width,
+    height: attachment.height,
+    sizeBytes: attachment.sizeBytes,
+  }))
+  lightboxIndex.value = payload.index
+  lightboxOpen.value = true
+}
+
+function openDraftLightbox(index: number) {
+  if (!imageDraft.items.value.length) return
+  lightboxSlides.value = imageDraft.items.value.map((item) => ({
+    key: `draft-${item.localId}`,
+    name: item.fileName,
+    localUrl: item.previewUrl,
+    width: item.attachment?.width,
+    height: item.attachment?.height,
+    sizeBytes: item.sizeBytes,
+  }))
+  lightboxIndex.value = index
+  lightboxOpen.value = true
+}
+
+function triggerImagePicker() {
+  if (!canPickImages.value) return
+  if (imageFileInputRef.value) {
+    imageFileInputRef.value.value = ''
+    imageFileInputRef.value.click()
+  }
+}
+
+function onImagesSelected(event: Event) {
+  const input = event.target as HTMLInputElement
+  const files = input.files
+  if (!files?.length) return
+  formError.value = ''
+  imageDraft.addFiles(files)
+  input.value = ''
+}
+
+function getOutgoingPreviews(item: OutgoingMessage): OutgoingAttachmentPreview[] {
+  const ids = item.input.attachmentIds
+  if (!ids?.length) return []
+  const byId = new Map<number, OutgoingAttachmentPreview>()
+  for (const draftItem of imageDraft.items.value) {
+    if (draftItem.attachmentId !== null && draftItem.previewUrl) {
+      byId.set(draftItem.attachmentId, {
+        id: draftItem.attachmentId,
+        url: draftItem.previewUrl,
+        name: draftItem.fileName,
+      })
+    }
+  }
+  const previews: OutgoingAttachmentPreview[] = []
+  for (const attachmentId of ids) {
+    const matched = byId.get(attachmentId)
+    if (!matched) return []
+    previews.push(matched)
+  }
+  return previews
+}
 
 function captureTopVisibleAnchor(el: HTMLElement) {
   const containerRect = el.getBoundingClientRect()
@@ -176,12 +301,23 @@ function reloadConversation() {
 async function send() {
   if (sending.value || !chat.canSend.value) return
   formError.value = ''
+  if (imageDraft.hasBlockingItems.value) {
+    formError.value = imageDraft.hasFailed.value
+      ? '存在上传失败的图片，请重试、替换或移除后再发送'
+      : '请等待所选图片全部上传完成后再发送'
+    return
+  }
   try {
+    const attachmentIds = imageDraft.uploadedAttachmentIds.value
+    const effectiveContent = attachmentIds.length > 0 && !content.value.trim() ? '' : content.value
     const previous = submittedDraft.value
     const draft =
-      previous?.content === content.value && previous.sourceRecruitmentId === composerSource.value
+      previous &&
+      previous.content === effectiveContent &&
+      previous.sourceRecruitmentId === composerSource.value &&
+      sameAttachmentIds(previous.attachmentIds, attachmentIds)
         ? previous
-        : createMessageDraft(content.value, composerSource.value)
+        : createMessageDraft(effectiveContent, composerSource.value, attachmentIds)
     submittedDraft.value = draft
     jumpToLatest()
     await chat.send(draft)
@@ -212,8 +348,18 @@ watch(
   (confirmed) => {
     const draft = submittedDraft.value
     if (!confirmed || !draft) return
-    if (content.value === draft.content && composerSource.value === draft.sourceRecruitmentId) {
+    const currentAttachmentIds = imageDraft.uploadedAttachmentIds.value
+    const currentContent =
+      currentAttachmentIds.length > 0 && !content.value.trim() ? '' : content.value
+    if (
+      currentContent === draft.content &&
+      composerSource.value === draft.sourceRecruitmentId &&
+      sameAttachmentIds(currentAttachmentIds, draft.attachmentIds)
+    ) {
       content.value = ''
+      if (draft.attachmentIds?.length) {
+        imageDraft.clear(true)
+      }
     }
     submittedDraft.value = undefined
   },
@@ -223,6 +369,7 @@ watch(
 watch(
   () => [route.params.id, auth.token],
   () => {
+    closeLightbox()
     content.value = ''
     formError.value = ''
     includeSource.value = true
@@ -234,6 +381,16 @@ watch(
     newIncomingCount.value = 0
     lastKnownMaxId.value = 0
     savedAnchorId = null
+  },
+)
+
+watch(
+  () => chat.denied.value,
+  (denied) => {
+    if (!denied) return
+    closeLightbox()
+    imageDraft.clear(true)
+    attachmentLoader.reset()
   },
 )
 
@@ -465,7 +622,17 @@ onScopeDispose(() => {
               :is-mine="item.senderId === auth.user?.id"
               :show-date-divider="shouldShowDateDivider(index)"
               :date-label="getMessageDateKey(item.createdAt)"
-            />
+            >
+              <template #attachments="{ attachments, message }">
+                <ChatMessageAttachments
+                  :attachments="attachments"
+                  :message-id="message.id"
+                  :loader="attachmentLoaderView"
+                  :scroll-root="scroller"
+                  @preview="openAttachmentLightbox"
+                />
+              </template>
+            </ChatMessageItem>
 
             <ChatOutgoingItem
               v-for="item in chat.outgoing.value"
@@ -474,6 +641,7 @@ onScopeDispose(() => {
               :sender-display-name="currentUserName"
               :sending-locked="sending"
               :can-send="chat.canSend.value"
+              :attachment-previews="getOutgoingPreviews(item)"
               @retry="chat.retry"
             />
           </div>
@@ -507,11 +675,66 @@ onScopeDispose(() => {
         :source-id="sourceId"
         :include-source="includeSource"
         :form-error="formError"
+        :has-attachments="imageDraft.uploadedAttachmentIds.value.length > 0"
+        :attachments-blocked="imageDraft.hasBlockingItems.value"
         :compact="isKeyboardOpen"
         @update:include-source="includeSource = $event"
         @submit="send"
-      />
+      >
+        <template v-if="showDraftBar" #attachments-draft>
+          <ChatImageDraftBar
+            :items="imageDraft.items.value"
+            :total-bytes="imageDraft.totalBytes.value"
+            :validation-notice="imageDraft.validationNotice.value"
+            :locked="sending"
+            :can-upload="chat.canSend.value"
+            :compact="isKeyboardOpen"
+            @remove="imageDraft.removeItem"
+            @retry="imageDraft.retryItem($event)"
+            @reupload="imageDraft.retryItem($event, { forceNewUploadId: true })"
+            @replace="imageDraft.replaceFile"
+            @clear="imageDraft.clear()"
+            @dismiss-notice="imageDraft.dismissValidationNotice"
+            @preview="openDraftLightbox"
+          />
+        </template>
+
+        <template #toolbar>
+          <input
+            ref="imageFileInputRef"
+            type="file"
+            class="chat-image-file-input"
+            :accept="IMAGE_FILE_ACCEPT"
+            multiple
+            aria-hidden="true"
+            tabindex="-1"
+            @change="onImagesSelected"
+          />
+          <button
+            type="button"
+            class="chat-image-pick-btn"
+            :disabled="!canPickImages"
+            data-testid="chat-image-pick-btn"
+            @click="triggerImagePicker"
+          >
+            选择图片
+            <template v-if="imageDraft.items.value.length > 0">
+              ({{ imageDraft.items.value.length }}/{{ MAX_IMAGE_ATTACHMENTS }})
+            </template>
+          </button>
+          <span class="chat-image-limit-hint">JPEG/PNG/WebP · ≤10MB</span>
+        </template>
+      </ChatComposer>
     </template>
+
+    <ChatImageLightbox
+      :open="lightboxOpen"
+      :slides="lightboxSlides"
+      :index="lightboxIndex"
+      :loader="attachmentLoaderView"
+      @close="closeLightbox"
+      @update:index="lightboxIndex = $event"
+    />
   </section>
 </template>
 
@@ -726,7 +949,37 @@ onScopeDispose(() => {
 .chat-jump-btn.has-new:hover {
   background: #234ec0;
 }
+.chat-image-file-input {
+  display: none;
+}
+.chat-image-pick-btn {
+  border: 1px solid #d5dff2;
+  background: #f5f8ff;
+  color: #2548a8;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.chat-image-pick-btn:hover:not(:disabled) {
+  background: #e9f0ff;
+  border-color: #b7cbf7;
+}
+.chat-image-pick-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.chat-image-limit-hint {
+  font-size: 11px;
+  color: #9ba5b6;
+  white-space: nowrap;
+}
 @media (max-width: 760px) {
+  .chat-image-limit-hint {
+    display: none;
+  }
   .chat-page {
     height: calc(var(--chat-viewport-height, 100dvh) - 108px);
     min-height: 280px;

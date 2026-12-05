@@ -7,6 +7,7 @@ import type {
   MessagePage,
   MessageQuery,
   SendMessageInput,
+  UploadedAttachment,
 } from '@/types/conversation'
 
 type MessageResponse = Omit<ConversationMessage, 'messageType' | 'attachments'> &
@@ -67,3 +68,43 @@ export const markConversationRead = (conversationId: number, lastReadMessageId: 
       lastReadMessageId,
     }),
   )
+
+// clientUploadId 由调用方创建并保存，同文件失败重试原样复用；替换或过期重传时生成新 UUID。
+export function uploadConversationAttachment(
+  conversationId: number,
+  file: File,
+  clientUploadId: string,
+  signal?: AbortSignal,
+) {
+  if (!Number.isSafeInteger(conversationId) || conversationId <= 0) {
+    return Promise.reject(new Error('会话编号无效'))
+  }
+  const formData = new FormData()
+  formData.append('file', file)
+  formData.append('clientUploadId', clientUploadId)
+  return unwrapTeamResult(
+    request.post<TeamResult<UploadedAttachment>>(
+      `/conversations/${conversationId}/attachments`,
+      formData,
+      {
+        signal,
+        timeout: 60000,
+      },
+    ),
+  )
+}
+
+export async function fetchConversationAttachmentContent(
+  attachmentId: number,
+  signal?: AbortSignal,
+): Promise<Blob> {
+  if (!Number.isSafeInteger(attachmentId) || attachmentId <= 0) {
+    throw new Error('附件编号无效')
+  }
+  const response = await request.get<Blob>(`/conversation-attachments/${attachmentId}/content`, {
+    responseType: 'blob',
+    signal,
+    timeout: 30000,
+  })
+  return response.data
+}

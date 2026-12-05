@@ -1,6 +1,19 @@
 export type ConversationType = 'DIRECT' | 'TEAM'
 export type ConversationStatus = 'ACTIVE' | 'READ_ONLY'
 export type MessageType = 'TEXT' | 'IMAGE' | 'MIXED'
+export type ConversationAttachmentStatus = 'UPLOADED' | 'ATTACHED' | 'EXPIRED'
+export interface UploadedAttachment {
+  id: number
+  conversationId: number
+  uploaderId: number
+  originalName: string
+  contentType: string
+  sizeBytes: number
+  width: number
+  height: number
+  status: ConversationAttachmentStatus
+  createdAt: string
+}
 export interface MessageAttachment {
   id: number
   originalName: string

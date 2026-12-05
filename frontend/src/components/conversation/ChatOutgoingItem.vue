@@ -3,11 +3,18 @@ import { computed } from 'vue'
 import { getAvatarInitial } from '@/utils/chat-scroll'
 import type { OutgoingMessage } from '@/composables/useConversation'
 
+export interface OutgoingAttachmentPreview {
+  id: number
+  url: string
+  name: string
+}
+
 const props = defineProps<{
   item: OutgoingMessage
   senderDisplayName: string
   sendingLocked: boolean
   canSend: boolean
+  attachmentPreviews?: readonly OutgoingAttachmentPreview[]
 }>()
 
 const emit = defineEmits<{
@@ -17,6 +24,10 @@ const emit = defineEmits<{
 const displayName = computed(() => props.senderDisplayName.trim() || '我')
 const avatarChar = computed(() => getAvatarInitial(displayName.value))
 const attachmentCount = computed(() => props.item.input.attachmentIds?.length ?? 0)
+const hasPreviewThumbs = computed(
+  () =>
+    attachmentCount.value > 0 && (props.attachmentPreviews?.length ?? 0) === attachmentCount.value,
+)
 const hasText = computed(() => props.item.input.content.trim().length > 0)
 </script>
 
@@ -41,7 +52,20 @@ const hasText = computed(() => props.item.input.content.trim().length > 0)
         >
           {{ item.input.content }}
         </p>
-        <p v-if="attachmentCount > 0" class="chat-attachment-hint">
+        <div
+          v-if="hasPreviewThumbs"
+          class="chat-outgoing-thumbs"
+          :class="{ 'is-sending': item.state === 'sending', 'is-failed': item.state === 'failed' }"
+        >
+          <img
+            v-for="preview in attachmentPreviews"
+            :key="preview.id"
+            :src="preview.url"
+            :alt="preview.name"
+            class="chat-outgoing-thumb"
+          />
+        </div>
+        <p v-else-if="attachmentCount > 0" class="chat-attachment-hint">
           附带 {{ attachmentCount }} 张图片
         </p>
       </div>
@@ -148,6 +172,28 @@ const hasText = computed(() => props.item.input.content.trim().length > 0)
 }
 .chat-bubble.is-failed {
   background: #fff6f6;
+  border-color: #f3c4c9;
+}
+.chat-outgoing-thumbs {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  max-width: 100%;
+}
+.chat-outgoing-thumbs.is-sending {
+  opacity: 0.78;
+}
+.chat-outgoing-thumb {
+  width: 64px;
+  height: 64px;
+  object-fit: cover;
+  border-radius: 8px;
+  border: 1px solid #d6e4ff;
+  background: #edf1f8;
+  display: block;
+}
+.chat-outgoing-thumbs.is-failed .chat-outgoing-thumb {
   border-color: #f3c4c9;
 }
 .chat-attachment-hint {
