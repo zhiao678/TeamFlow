@@ -1,6 +1,7 @@
 package com.teamflow.backend.vo;
 
 import java.time.LocalDateTime;
+import java.util.List;
 
 public record MessageVO(
         Long id,
@@ -11,6 +12,8 @@ public record MessageVO(
         Long sourceRecruitmentId,
         String content,
         String status,
-        LocalDateTime createdAt
+        LocalDateTime createdAt,
+        String messageType,
+        List<MessageAttachmentVO> attachments
 ) {
 }

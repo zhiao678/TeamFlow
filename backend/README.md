@@ -44,6 +44,7 @@ SOURCE C:/path/to/TeamFlow/database/migrations/20261112-application-member-exit.
 SOURCE C:/path/to/TeamFlow/database/migrations/20261127-project-foundation.sql;
 SOURCE C:/path/to/TeamFlow/database/migrations/20261128-project-task.sql;
 SOURCE C:/path/to/TeamFlow/database/migrations/20261204-conversation-attachments.sql;
+SOURCE C:/path/to/TeamFlow/database/migrations/20261206-message-type.sql;
 ```
 
 完整初始化脚本 `database/recruitment-init.sql` 会删除并重建数据库中的同名开发表，用于可重置开发库。增量脚本保留已有数据。项目 foundation migration 创建 `project` 与 `project_member`，不会迁移或删除旧 `teamflow` 数据库。
@@ -144,7 +145,7 @@ Authorization: Bearer <token>
 | `GET` | `/api/conversations` | 查询当前用户的活跃会话 |
 | `POST` | `/api/conversations/private` | 创建或获取唯一私聊 |
 | `GET` | `/api/conversations/{id}/messages` | 分页查询消息或按 ID 增量查询 |
-| `POST` | `/api/conversations/{id}/messages` | 发送幂等文本消息 |
+| `POST` | `/api/conversations/{id}/messages` | 幂等发送文字、图片或图文消息 |
 | `PATCH` | `/api/conversations/{id}/read` | 推进当前用户已读位置 |
 
 大厅返回 `data.records/page/pageSize/total`，我的招募返回数组。所有管理操作均检查 JWT 和负责人权限。参数与返回示例见招募 API 规范。
@@ -166,6 +167,8 @@ Authorization: Bearer <token>
 ### 会话与消息
 
 会话和消息接口使用 `recruitment` Profile 的同一套数据库。私聊通过规范化用户 ID 对保证唯一，队伍群会话由成队事务创建；消息使用 `clientMessageId` 做发送幂等。消息历史支持分页和 `afterMessageId` 增量查询，前端按 3～5 秒短轮询，不使用 WebSocket。会话成员被标记为 `LEFT` 或 `REMOVED` 后不能继续访问消息，发送私聊时同时检查双向屏蔽关系。
+
+上传图片后，发送请求可以用 `attachmentIds` 关联图片。发送、历史分页和增量查询均返回 `messageType` 及 `attachments`。[图片消息后端交接](../docs/chat-image-messages-backend-handoff.md)
 
 ### 确认成队与队伍群
 
