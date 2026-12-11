@@ -44,6 +44,7 @@ public interface ConversationAttachmentMapper extends BaseMapper<ConversationAtt
     @Select("""
             SELECT * FROM conversation_attachment
             WHERE status IN ('UPLOADED', 'EXPIRED') AND created_at < #{cutoff}
+              AND object_deleted_at IS NULL
             ORDER BY created_at, id
             LIMIT #{limit}
             FOR UPDATE
@@ -53,4 +54,10 @@ public interface ConversationAttachmentMapper extends BaseMapper<ConversationAtt
 
     @Update("UPDATE conversation_attachment SET status = 'EXPIRED' WHERE id = #{id} AND status = 'UPLOADED'")
     int markExpired(@Param("id") Long id);
+
+    @Update("""
+            UPDATE conversation_attachment SET object_deleted_at = CURRENT_TIMESTAMP
+            WHERE id = #{id} AND status = 'EXPIRED' AND object_deleted_at IS NULL
+            """)
+    int markObjectDeleted(@Param("id") Long id);
 }

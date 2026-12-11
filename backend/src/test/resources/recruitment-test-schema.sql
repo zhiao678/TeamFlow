@@ -229,12 +229,13 @@ CREATE TABLE conversation_attachment (
     status VARCHAR(20) NOT NULL DEFAULT 'UPLOADED',
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     attached_at TIMESTAMP,
+    object_deleted_at TIMESTAMP,
     UNIQUE (conversation_id, uploader_id, client_upload_id),
     UNIQUE (storage_key),
     UNIQUE (conversation_id, id),
     CHECK (status IN ('UPLOADED', 'ATTACHED', 'EXPIRED')),
     CHECK (size_bytes BETWEEN 1 AND 10485760),
-    CHECK (width > 0 AND height > 0 AND width * height <= 20000000),
+    CHECK (width > 0 AND height > 0 AND CAST(width AS BIGINT) * height <= 20000000),
     CHECK (content_type IN ('image/jpeg', 'image/png', 'image/webp')),
     FOREIGN KEY (conversation_id) REFERENCES conversation (id),
     FOREIGN KEY (uploader_id) REFERENCES `user` (id)
@@ -248,7 +249,7 @@ CREATE TABLE message_attachment (
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (conversation_id, message_id, sort_order),
     UNIQUE (attachment_id),
-    CHECK (sort_order < 9),
+    CHECK (sort_order BETWEEN 0 AND 8),
     FOREIGN KEY (conversation_id, message_id) REFERENCES message (conversation_id, id),
     FOREIGN KEY (conversation_id, attachment_id) REFERENCES conversation_attachment (conversation_id, id)
 );

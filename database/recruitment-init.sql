@@ -413,6 +413,7 @@ CREATE TABLE `conversation_attachment` (
     `status` VARCHAR(20) NOT NULL DEFAULT 'UPLOADED',
     `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     `attached_at` DATETIME NULL,
+    `object_deleted_at` DATETIME NULL,
     PRIMARY KEY (`id`),
     UNIQUE KEY `uk_conversation_attachment_upload` (`conversation_id`, `uploader_id`, `client_upload_id`),
     UNIQUE KEY `uk_conversation_attachment_storage_key` (`storage_key`),
