@@ -31,6 +31,16 @@ public interface ConversationAttachmentMapper extends BaseMapper<ConversationAtt
             """)
     ConversationAttachment selectAttached(@Param("id") Long id);
 
+    @Update("""
+            UPDATE conversation_attachment
+            SET status = 'ATTACHED', attached_at = CURRENT_TIMESTAMP
+            WHERE id = #{id} AND conversation_id = #{conversationId}
+              AND uploader_id = #{uploaderId} AND status = 'UPLOADED'
+            """)
+    int markAttached(@Param("id") Long id,
+                     @Param("conversationId") Long conversationId,
+                     @Param("uploaderId") Long uploaderId);
+
     @Select("""
             SELECT * FROM conversation_attachment
             WHERE status IN ('UPLOADED', 'EXPIRED') AND created_at < #{cutoff}

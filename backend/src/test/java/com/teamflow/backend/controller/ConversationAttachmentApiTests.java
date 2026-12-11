@@ -14,6 +14,7 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.transaction.annotation.Transactional;
 
 import javax.imageio.ImageIO;
@@ -23,8 +24,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Base64;
 import java.util.Comparator;
+import java.util.List;
 import java.util.UUID;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
@@ -97,7 +101,7 @@ class ConversationAttachmentApiTests {
                         .header("Authorization", bearer(owner.token())))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value(40900));
-        org.assertj.core.api.Assertions.assertThat(jdbcTemplate.queryForObject(
+        assertThat(jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM conversation_attachment WHERE id = ?", Integer.class, attachmentId))
                 .isEqualTo(1);
     }
@@ -133,34 +137,16 @@ class ConversationAttachmentApiTests {
         Account member = register("attachment-member-3", "Attachment Member 3");
         Account outsider = register("attachment-outsider-3", "Attachment Outsider 3");
         long conversationId = createPrivateConversation(owner, member);
-        String uploadId = UUID.randomUUID().toString();
-        String response = mockMvc.perform(multipart("/api/conversations/" + conversationId + "/attachments")
-                        .file(new MockMultipartFile("file", "pixel.png", "image/png", ONE_PIXEL_PNG))
-                        .param("clientUploadId", uploadId)
-                        .header("Authorization", bearer(owner.token())))
-                .andExpect(status().isCreated())
-                .andReturn().getResponse().getContentAsString();
-        long attachmentId = read(response).path("data").path("id").asLong();
+        long attachmentId = uploadPhoto(conversationId, owner, "pixel.png");
 
         mockMvc.perform(get("/api/conversation-attachments/" + attachmentId + "/content")
                         .header("Authorization", bearer(owner.token())))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.code").value(40400));
 
-        jdbcTemplate.update("""
-                INSERT INTO message (conversation_id, sender_id, client_message_id, content)
-                VALUES (?, ?, 'attachment-message', '[图片]')
-                """, conversationId, owner.id());
-        Long messageId = jdbcTemplate.queryForObject("SELECT MAX(id) FROM message", Long.class);
-        jdbcTemplate.update("""
-                UPDATE conversation_attachment SET status = 'ATTACHED', attached_at = CURRENT_TIMESTAMP
-                WHERE id = ?
-                """, attachmentId);
-        jdbcTemplate.update("""
-                INSERT INTO message_attachment (conversation_id, message_id, attachment_id, sort_order)
-                VALUES (?, ?, ?, 0)
-                """, conversationId, messageId, attachmentId);
-        sqlSessionTemplate.clearCache();
+        sendMessage(conversationId, owner, "attachment-message", "", List.of(attachmentId))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.messageType").value("IMAGE"));
 
         mockMvc.perform(get("/api/conversation-attachments/" + attachmentId + "/content")
                         .header("Authorization", bearer(member.token())))
@@ -185,9 +171,235 @@ class ConversationAttachmentApiTests {
     }
 
     @Test
+    void preservesImageOrderInSendHistoryIncrementalAndIdempotentRetry() throws Exception {
+        Account owner = register("ordered-image-owner", "Ordered Image Owner");
+        Account member = register("ordered-image-member", "Ordered Image Member");
+        long conversationId = createPrivateConversation(owner, member);
+        jdbcTemplate.update("""
+                INSERT INTO message (conversation_id, sender_id, client_message_id, content)
+                VALUES (?, ?, 'legacy-text', 'historical text')
+                """, conversationId, owner.id());
+        long legacyId = jdbcTemplate.queryForObject("SELECT id FROM message WHERE conversation_id = ?",
+                Long.class, conversationId);
+        long firstUploaded = uploadPhoto(conversationId, owner, "second.png");
+        long secondUploaded = uploadPhoto(conversationId, owner, "first.png");
+        var orderedIds = List.of(secondUploaded, firstUploaded);
+
+        String response = sendMessage(conversationId, owner, "ordered-image-message", " \t", orderedIds)
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.content").value("[图片]"))
+                .andExpect(jsonPath("$.data.messageType").value("IMAGE"))
+                .andExpect(jsonPath("$.data.attachments", hasSize(2)))
+                .andExpect(jsonPath("$.data.attachments[0].id").value(secondUploaded))
+                .andExpect(jsonPath("$.data.attachments[0].originalName").value("first.png"))
+                .andExpect(jsonPath("$.data.attachments[0].contentType").value("image/png"))
+                .andExpect(jsonPath("$.data.attachments[0].sizeBytes").value(ONE_PIXEL_PNG.length))
+                .andExpect(jsonPath("$.data.attachments[0].width").value(1))
+                .andExpect(jsonPath("$.data.attachments[0].height").value(1))
+                .andExpect(jsonPath("$.data.attachments[0].contentUrl")
+                        .value("/api/conversation-attachments/" + secondUploaded + "/content"))
+                .andExpect(jsonPath("$.data.attachments[1].id").value(firstUploaded))
+                .andReturn().getResponse().getContentAsString();
+        long messageId = read(response).path("data").path("id").asLong();
+
+        sendMessage(conversationId, owner, "ordered-image-message", "", orderedIds)
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.id").value(messageId))
+                .andExpect(jsonPath("$.data.attachments[0].id").value(secondUploaded));
+        sendMessage(conversationId, owner, "ordered-image-message", "", List.of(firstUploaded, secondUploaded))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(40900));
+        sendMessage(conversationId, owner, "ordered-image-message", "", List.of(firstUploaded))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(40900));
+        sendMessage(conversationId, owner, "ordered-image-message", "[图片]", orderedIds)
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(40900));
+        sendMessage(conversationId, owner, "new-message-key", "", orderedIds)
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(40900));
+
+        mockMvc.perform(get("/api/conversations/{id}/messages", conversationId)
+                        .param("pageSize", "1")
+                        .header("Authorization", bearer(member.token())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.records[0].id").value(legacyId))
+                .andExpect(jsonPath("$.data.records[0].messageType").value("TEXT"))
+                .andExpect(jsonPath("$.data.records[0].attachments", hasSize(0)))
+                .andExpect(jsonPath("$.data.total").value(2));
+        mockMvc.perform(get("/api/conversations/{id}/messages", conversationId)
+                        .param("page", "2")
+                        .param("pageSize", "1")
+                        .header("Authorization", bearer(member.token())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.records[0].id").value(messageId))
+                .andExpect(jsonPath("$.data.records[0].messageType").value("IMAGE"))
+                .andExpect(jsonPath("$.data.records[0].attachments[0].id").value(secondUploaded))
+                .andExpect(jsonPath("$.data.records[0].attachments[1].id").value(firstUploaded));
+        mockMvc.perform(get("/api/conversations/{id}/messages", conversationId)
+                        .param("afterMessageId", String.valueOf(legacyId))
+                        .header("Authorization", bearer(member.token())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.records", hasSize(1)))
+                .andExpect(jsonPath("$.data.records[0].id").value(messageId))
+                .andExpect(jsonPath("$.data.records[0].attachments[0].id").value(secondUploaded))
+                .andExpect(jsonPath("$.data.records[0].attachments[1].id").value(firstUploaded));
+
+        assertThat(jdbcTemplate.queryForList("""
+                SELECT attachment_id FROM message_attachment WHERE message_id = ? ORDER BY sort_order
+                """, Long.class, messageId)).containsExactlyElementsOf(orderedIds);
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM conversation_attachment
+                WHERE id IN (?, ?) AND status = 'ATTACHED' AND attached_at IS NOT NULL
+                """, Integer.class, firstUploaded, secondUploaded)).isEqualTo(2);
+    }
+
+    @Test
+    void rejectsMissingForeignAndExpiredAttachmentsWithoutBindingValidOnes() throws Exception {
+        Account owner = register("invalid-image-owner", "Invalid Image Owner");
+        Account member = register("invalid-image-member", "Invalid Image Member");
+        Account other = register("invalid-image-other", "Invalid Image Other");
+        long conversationId = createPrivateConversation(owner, member);
+        long otherConversationId = createPrivateConversation(owner, other);
+        long ready = uploadPhoto(conversationId, owner, "ready.png");
+        long foreignUploader = uploadPhoto(conversationId, member, "member.png");
+        long foreignConversation = uploadPhoto(otherConversationId, owner, "other.png");
+        long expired = uploadPhoto(conversationId, owner, "expired.png");
+        jdbcTemplate.update("UPDATE conversation_attachment SET status = 'EXPIRED' WHERE id = ?", expired);
+        sqlSessionTemplate.clearCache();
+
+        for (long invalid : List.of(Long.MAX_VALUE, foreignUploader, foreignConversation)) {
+            sendMessage(conversationId, owner, "rejected-message", "", List.of(ready, invalid))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value(40000));
+        }
+        sendMessage(conversationId, owner, "rejected-message", "", List.of(ready, expired))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(40900));
+
+        assertThat(jdbcTemplate.queryForObject("SELECT status FROM conversation_attachment WHERE id = ?",
+                String.class, ready)).isEqualTo("UPLOADED");
+        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM message WHERE conversation_id = ?",
+                Integer.class, conversationId)).isZero();
+        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM message_attachment WHERE conversation_id = ?",
+                Integer.class, conversationId)).isZero();
+    }
+
+    @Test
+    void enforcesAttachmentCountUniqueIdsCombinedSizeAndRequiredTextField() throws Exception {
+        Account owner = register("image-limits-owner", "Image Limits Owner");
+        Account member = register("image-limits-member", "Image Limits Member");
+        long conversationId = createPrivateConversation(owner, member);
+        long first = uploadPhoto(conversationId, owner, "first.png");
+        long second = uploadPhoto(conversationId, owner, "second.png");
+        long third = uploadPhoto(conversationId, owner, "third.png");
+        long fourth = uploadPhoto(conversationId, owner, "fourth.png");
+        jdbcTemplate.update("UPDATE conversation_attachment SET size_bytes = ? WHERE id IN (?, ?, ?)",
+                10 * 1024 * 1024, first, second, third);
+        sqlSessionTemplate.clearCache();
+
+        sendMessage(conversationId, owner, "duplicate-ids", "", List.of(first, first))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(40000));
+        sendMessage(conversationId, owner, "too-many-ids", "", List.of(1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L, 9L, 10L))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(40000));
+        sendMessage(conversationId, owner, "too-many-bytes", "", List.of(first, second, third, fourth))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(40000));
+        sendMessage(conversationId, owner, "blank-text", " \t", List.of())
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(40000));
+        mockMvc.perform(post("/api/conversations/{id}/messages", conversationId)
+                        .header("Authorization", bearer(owner.token()))
+                        .contentType("application/json")
+                        .content("""
+                                {"clientMessageId":"missing-text","attachmentIds":[%d]}
+                                """.formatted(first)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(40000));
+        sendMessage(conversationId, owner, "exact-size-limit", "", List.of(first, second, third))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.attachments", hasSize(3)));
+    }
+
+    @Test
     void teamUploadRequiresBothActiveConversationAndTeamMembership() throws Exception {
         Account owner = register("attachment-team-owner", "Attachment Team Owner");
         Account member = register("attachment-team-member", "Attachment Team Member");
+        TeamChat team = createTeamConversation(owner, member);
+
+        jdbcTemplate.update("""
+                UPDATE team_member SET status = 'REMOVED', left_at = CURRENT_TIMESTAMP
+                WHERE recruitment_id = ? AND user_id = ?
+                """, team.recruitmentId(), member.id());
+
+        mockMvc.perform(multipart("/api/conversations/{id}/attachments", team.conversationId())
+                        .file(new MockMultipartFile("file", "pixel.png", "image/png", ONE_PIXEL_PNG))
+                        .param("clientUploadId", UUID.randomUUID().toString())
+                        .header("Authorization", bearer(member.token())))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(40300));
+    }
+
+    @Test
+    void sendsMixedTeamMessageAndRechecksMembershipBeforeNewSendsAndRetries() throws Exception {
+        Account owner = register("team-mixed-owner", "Team Mixed Owner");
+        Account member = register("team-mixed-member", "Team Mixed Member");
+        TeamChat team = createTeamConversation(owner, member);
+        long conversationId = team.conversationId();
+        String textResponse = sendMessage(conversationId, owner, "team-text", "team started", List.of())
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.messageType").value("TEXT"))
+                .andExpect(jsonPath("$.data.attachments", hasSize(0)))
+                .andReturn().getResponse().getContentAsString();
+        long textId = read(textResponse).path("data").path("id").asLong();
+        long attachmentId = uploadPhoto(conversationId, member, "team.png");
+        long unsentId = uploadPhoto(conversationId, member, "unsent.png");
+        String caption = "  team design preview  ";
+
+        String response = sendMessage(conversationId, member, "team-mixed", caption, List.of(attachmentId))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.messageType").value("MIXED"))
+                .andExpect(jsonPath("$.data.content").value(caption))
+                .andExpect(jsonPath("$.data.attachments[0].id").value(attachmentId))
+                .andReturn().getResponse().getContentAsString();
+        long messageId = read(response).path("data").path("id").asLong();
+        sendMessage(conversationId, member, "team-mixed", caption, List.of(attachmentId))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.id").value(messageId));
+        mockMvc.perform(get("/api/conversations/{id}/messages", conversationId)
+                        .header("Authorization", bearer(owner.token())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.records", hasSize(2)))
+                .andExpect(jsonPath("$.data.records[1].id").value(messageId))
+                .andExpect(jsonPath("$.data.records[1].attachments[0].id").value(attachmentId));
+        mockMvc.perform(get("/api/conversations/{id}/messages", conversationId)
+                        .param("afterMessageId", String.valueOf(textId))
+                        .header("Authorization", bearer(owner.token())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.records", hasSize(1)))
+                .andExpect(jsonPath("$.data.records[0].messageType").value("MIXED"))
+                .andExpect(jsonPath("$.data.records[0].attachments[0].id").value(attachmentId));
+
+        for (String memberStatus : List.of("LEFT", "REMOVED")) {
+            jdbcTemplate.update("""
+                    UPDATE team_member SET status = ?, left_at = CURRENT_TIMESTAMP
+                    WHERE recruitment_id = ? AND user_id = ?
+                    """, memberStatus, team.recruitmentId(), member.id());
+            sqlSessionTemplate.clearCache();
+            sendMessage(conversationId, member, "team-mixed", caption, List.of(attachmentId))
+                    .andExpect(status().isForbidden())
+                    .andExpect(jsonPath("$.code").value(40300));
+            sendMessage(conversationId, member, "team-new", "", List.of(unsentId))
+                    .andExpect(status().isForbidden())
+                    .andExpect(jsonPath("$.code").value(40300));
+        }
+        assertThat(jdbcTemplate.queryForObject("SELECT status FROM conversation_attachment WHERE id = ?",
+                String.class, unsentId)).isEqualTo("UPLOADED");
+    }
+
+    private TeamChat createTeamConversation(Account owner, Account member) throws Exception {
         String recruitmentResponse = mockMvc.perform(post("/api/recruitments")
                         .header("Authorization", bearer(owner.token()))
                         .contentType("application/json")
@@ -204,23 +416,34 @@ class ConversationAttachmentApiTests {
                 INSERT INTO conversation (type, recruitment_id, status)
                 VALUES ('TEAM', ?, 'ACTIVE')
                 """, recruitmentId);
-        long conversationId = jdbcTemplate.queryForObject("SELECT MAX(id) FROM conversation", Long.class);
+        long conversationId = jdbcTemplate.queryForObject("SELECT id FROM conversation WHERE recruitment_id = ?",
+                Long.class, recruitmentId);
         jdbcTemplate.update("INSERT INTO conversation_member (conversation_id, user_id, status) VALUES (?, ?, 'ACTIVE')",
                 conversationId, owner.id());
         jdbcTemplate.update("INSERT INTO conversation_member (conversation_id, user_id, status) VALUES (?, ?, 'ACTIVE')",
                 conversationId, member.id());
 
-        jdbcTemplate.update("""
-                UPDATE team_member SET status = 'REMOVED', left_at = CURRENT_TIMESTAMP
-                WHERE recruitment_id = ? AND user_id = ?
-                """, recruitmentId, member.id());
+        return new TeamChat(conversationId, recruitmentId);
+    }
 
-        mockMvc.perform(multipart("/api/conversations/" + conversationId + "/attachments")
-                        .file(new MockMultipartFile("file", "pixel.png", "image/png", ONE_PIXEL_PNG))
+    private long uploadPhoto(long conversationId, Account uploader, String filename) throws Exception {
+        String response = mockMvc.perform(multipart("/api/conversations/{id}/attachments", conversationId)
+                        .file(new MockMultipartFile("file", filename, "image/png", ONE_PIXEL_PNG))
                         .param("clientUploadId", UUID.randomUUID().toString())
-                        .header("Authorization", bearer(member.token())))
-                .andExpect(status().isForbidden())
-                .andExpect(jsonPath("$.code").value(40300));
+                        .header("Authorization", bearer(uploader.token())))
+                .andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString();
+        return read(response).path("data").path("id").asLong();
+    }
+
+    private ResultActions sendMessage(long conversationId, Account sender, String clientMessageId,
+                                      String message, List<Long> attachmentIds) throws Exception {
+        var request = objectMapper.createObjectNode().put("clientMessageId", clientMessageId).put("content", message);
+        request.set("attachmentIds", objectMapper.valueToTree(attachmentIds));
+        return mockMvc.perform(post("/api/conversations/{id}/messages", conversationId)
+                .header("Authorization", bearer(sender.token()))
+                .contentType("application/json")
+                .content(objectMapper.writeValueAsBytes(request)));
     }
 
     private long createPrivateConversation(Account owner, Account member) throws Exception {
@@ -285,5 +508,8 @@ class ConversationAttachmentApiTests {
     }
 
     private record Account(Long id, String token) {
+    }
+
+    private record TeamChat(long conversationId, long recruitmentId) {
     }
 }

@@ -19,6 +19,7 @@ public class Message {
     private String clientMessageId;
     private Long sourceRecruitmentId;
     private String content;
+    private String messageType;
     private String status;
     private LocalDateTime createdAt;
 }

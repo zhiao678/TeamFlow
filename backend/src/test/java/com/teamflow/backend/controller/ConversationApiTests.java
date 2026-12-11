@@ -64,6 +64,8 @@ class ConversationApiTests {
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.data.content").value("hello"))
                 .andExpect(jsonPath("$.data.senderId").value(owner.id().intValue()))
+                .andExpect(jsonPath("$.data.messageType").value("TEXT"))
+                .andExpect(jsonPath("$.data.attachments", hasSize(0)))
                 .andReturn().getResponse().getContentAsString();
         long firstMessageId = read(firstMessage).path("data").path("id").asLong();
 

@@ -381,6 +381,7 @@ CREATE TABLE `message` (
     `client_message_id` VARCHAR(64) COLLATE utf8mb4_bin NOT NULL,
     `source_recruitment_id` BIGINT UNSIGNED NULL,
     `content` VARCHAR(2000) NOT NULL,
+    `message_type` VARCHAR(20) NOT NULL DEFAULT 'TEXT',
     `status` VARCHAR(20) NOT NULL DEFAULT 'VISIBLE',
     `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (`id`),
@@ -388,6 +389,7 @@ CREATE TABLE `message` (
     UNIQUE KEY `uk_message_client` (`conversation_id`, `sender_id`, `client_message_id`),
     KEY `idx_message_conversation_created` (`conversation_id`, `created_at`, `id`),
     CONSTRAINT `chk_message_content` CHECK (CHAR_LENGTH(TRIM(`content`)) > 0),
+    CONSTRAINT `chk_message_type` CHECK (CAST(`message_type` AS BINARY) IN ('TEXT', 'IMAGE', 'MIXED')),
     CONSTRAINT `chk_message_client_id` CHECK (CHAR_LENGTH(TRIM(`client_message_id`)) > 0),
     CONSTRAINT `chk_message_status` CHECK (`status` IN ('VISIBLE', 'HIDDEN')),
     CONSTRAINT `fk_message_sender_member` FOREIGN KEY (`conversation_id`, `sender_id`)
