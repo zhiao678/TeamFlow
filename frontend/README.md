@@ -16,7 +16,10 @@
 可运行 `node scripts/check-team-foundation.mjs` 做本地契约检查。
 
 聊天支持历史分页、4 秒增量短轮询、同编号失败重试、可见视口已读及独立聊天未读数。
-详见 [聊天与本周通知接入说明](docs/chat-notification-integration.md)，可运行 `node scripts/check-chat.mjs` 做回归检查。
+图片消息按 [聊天优化交接约定](../docs/chat-optimization-handoff.md) 接入。发送层使用
+`createMessageDraft(content, sourceRecruitmentId, attachmentIds)` 创建一次发送快照，
+重试复用原草稿。图片上传完成后，按选择顺序传入附件 ID。等待后端消息关联接口期间，
+聊天输入区仍只提交文字。可运行 `node scripts/check-chat.mjs` 检查本地发送和读取契约。
 
 ### 站内通知
 

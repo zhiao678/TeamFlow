@@ -1,5 +1,29 @@
 export type ConversationType = 'DIRECT' | 'TEAM'
 export type ConversationStatus = 'ACTIVE' | 'READ_ONLY'
+export type MessageType = 'TEXT' | 'IMAGE' | 'MIXED'
+export type ConversationAttachmentStatus = 'UPLOADED' | 'ATTACHED' | 'EXPIRED'
+export interface UploadedAttachment {
+  id: number
+  conversationId: number
+  uploaderId: number
+  originalName: string
+  contentType: string
+  sizeBytes: number
+  width: number
+  height: number
+  status: ConversationAttachmentStatus
+  createdAt: string
+}
+export interface MessageAttachment {
+  id: number
+  originalName: string
+  contentType: string
+  sizeBytes: number
+  width: number
+  height: number
+  contentUrl: string
+  sortOrder?: number
+}
 export interface Conversation {
   id: number
   type: ConversationType
@@ -22,6 +46,8 @@ export interface ConversationMessage {
   content: string
   status: string
   createdAt: string
+  messageType: MessageType
+  attachments: MessageAttachment[]
 }
 export interface MessageQuery {
   page?: number
@@ -37,9 +63,10 @@ export interface MessagePage {
   unreadCount: number
 }
 export interface SendMessageInput {
-  clientMessageId: string
-  content: string
-  sourceRecruitmentId?: number
+  readonly clientMessageId: string
+  readonly content: string
+  readonly sourceRecruitmentId?: number
+  readonly attachmentIds?: readonly number[]
 }
 export interface ConversationRead {
   conversationId: number

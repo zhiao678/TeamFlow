@@ -6,6 +6,7 @@ const { request } = await import('../src/api/request.ts')
 const { useAuthStore } = await import('../src/stores/auth.ts')
 const { useConversationsStore } = await import('../src/stores/conversations.ts')
 const { useConversation } = await import('../src/composables/useConversation.ts')
+const { createMessageDraft } = await import('../src/utils/conversation-messages.ts')
 const { notificationTarget } = await import('../src/utils/notification-target.ts')
 const axios = (await import('axios')).default
 globalThis.document = new EventTarget()
@@ -17,7 +18,9 @@ let denied = false,
   loseReply = false,
   blockSend = false,
   holdRead,
-  heldReadArrived
+  heldReadArrived,
+  holdSend,
+  heldSendArrived
 let writes = [],
   reads = [],
   queries = []
@@ -69,7 +72,18 @@ request.defaults.adapter = async (config) => {
     let saved = messages.find((item) => item.clientMessageId === body.clientMessageId)
     if (!saved) {
       saved = { ...makeMessage((messages.at(-1)?.id ?? 0) + 1, id), ...body, senderId: 7 }
+      if (body.attachmentIds) {
+        saved.messageType = body.content.trim() ? 'MIXED' : 'IMAGE'
+        saved.content = body.content.trim() ? body.content : '[图片]'
+        saved.attachments = body.attachmentIds.map((attachmentId) => ({ id: attachmentId }))
+      }
       messages.push(saved)
+    }
+    if (heldSendArrived) {
+      heldSendArrived()
+      await new Promise((resolve) => {
+        holdSend = resolve
+      })
     }
     if (loseReply) {
       loseReply = false
@@ -120,6 +134,8 @@ try {
     [101],
     '升序接口应先定位最新页',
   )
+  assert.equal(chat.messages.value[0].messageType, 'TEXT')
+  assert.deepEqual(chat.messages.value[0].attachments, [])
   assert.equal(reads.length, 0, '未阅读视口不推进已读')
   await chat.loadOlder()
   assert.equal(chat.messages.value[0].id, 51)
@@ -143,13 +159,14 @@ try {
   await until(() => !chat.reading.value)
   messages.push(makeMessage(352))
   loseReply = true
-  await chat.send('网络重试测试')
+  await chat.send(createMessageDraft('网络重试测试'))
   assert.equal(chat.outgoing.value[0].state, 'failed')
   const original = { ...chat.outgoing.value[0].input }
   await chat.retry(chat.outgoing.value[0])
   await until(() => !chat.polling.value)
   assert.deepEqual(writes[0], writes[1], '重试必须复用 ID 与原正文')
   assert.deepEqual(writes[1], original)
+  assert.equal('attachmentIds' in writes[1], false, '纯文字请求保持原结构')
   assert.ok(
     chat.messages.value.some((item) => item.id === 352),
     '发送回执不能跳过并发消息',
@@ -159,8 +176,49 @@ try {
     1,
   )
   assert.equal(chat.outgoing.value.length, 0)
+  assert.throws(() => createMessageDraft('  '))
+  assert.throws(() => createMessageDraft('', undefined, [101, 101]))
+  const selection = [102, 101]
+  const imageDraft = createMessageDraft('', undefined, selection)
+  selection.reverse()
+  loseReply = true
+  await chat.send(imageDraft)
+  assert.equal(chat.outgoing.value[0].state, 'failed')
+  await chat.retry(chat.outgoing.value[0])
+  await until(() => !chat.polling.value)
+  assert.deepEqual(writes.slice(-2), [imageDraft, imageDraft])
+  assert.deepEqual(writes.at(-1).attachmentIds, [102, 101])
+  await chat.reload()
+  const image = chat.messages.value.find(
+    (row) => row.clientMessageId === imageDraft.clientMessageId,
+  )
+  assert.equal(image.messageType, 'IMAGE')
+  assert.deepEqual(
+    image.attachments.map((attachment) => attachment.id),
+    [102, 101],
+  )
+
+  const sendArrived = new Promise((resolve) => {
+    heldSendArrived = resolve
+  })
+  const heldDraft = createMessageDraft('发送仍在等待回执', undefined, [103])
+  const heldSend = chat.send(heldDraft)
+  await sendArrived
+  await chat.poll()
+  assert.equal(chat.outgoing.value.length, 0, '轮询能先于上传后的发送回执确认消息')
+  assert.equal(chat.sending.value, true, '轮询确认后仍要锁定未结束的发送请求')
+  const beforeRepeat = writes.length
+  await chat.send(heldDraft)
+  assert.equal(writes.length, beforeRepeat)
+  heldSendArrived = undefined
+  holdSend()
+  await heldSend
+  await until(() => !chat.polling.value)
+  assert.equal(chat.sending.value, false)
+  assert.equal(chat.messages.value.at(-1).messageType, 'MIXED')
+
   blockSend = true
-  await chat.send('被屏蔽时不能假成功')
+  await chat.send(createMessageDraft('被屏蔽时不能假成功'))
   await until(() => !chat.polling.value)
   assert.equal(chat.sendBlocked.value, true)
   assert.equal(chat.outgoing.value[0].state, 'failed')
@@ -185,10 +243,19 @@ try {
   id.value = 12
   await nextTick()
   await until(() => !chat.loading.value)
+  const staleArrived = new Promise((resolve) => {
+    heldSendArrived = resolve
+  })
+  const staleSend = chat.send(createMessageDraft('撤权前发出'))
+  await staleArrived
   denied = true
   await chat.poll()
+  heldSendArrived = undefined
+  holdSend()
+  await staleSend
   assert.equal(chat.denied.value, true)
-  assert.equal(chat.messages.value.length, 0)
+  assert.equal(chat.messages.value.length, 0, '撤权后迟到的发送回执不能恢复消息')
+  assert.equal(chat.sending.value, false)
   await until(() => !conversations.loading)
   assert.ok(!conversations.items.some((item) => item.id === 12), '撤销资格移除失效会话')
   const item = { targetType: 'LEADER_TRANSFER', leaderTransferId: 9 }
@@ -205,7 +272,7 @@ try {
   assert.deepEqual(conversations.items, [])
   assert.equal(conversations.unreadCount, null)
   console.log(
-    'PASS: 最新历史、补齐轮询、视口已读、幂等重试、并发不漏消息、切换隔离、权限撤销及通知路由',
+    'PASS: 历史兼容、增量与已读、文字和图片草稿幂等重试、发送锁、切换隔离、权限撤销及通知路由',
   )
 } finally {
   scope.stop()

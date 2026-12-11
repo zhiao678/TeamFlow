@@ -46,6 +46,7 @@ try {
     targetUserId: 9,
   })
   await check(() => chat.getTeamConversation(3), 'GET', '/recruitments/3/team-conversation')
+  result = { records: [] }
   await check(
     () => chat.listMessages(12, { page: 2, pageSize: 50, afterMessageId: 20 }),
     'GET',
@@ -53,6 +54,7 @@ try {
   )
   assert.equal(last.url.searchParams.get('afterMessageId'), '20')
   assert.equal(last.url.searchParams.get('page'), '2')
+  result = {}
   const draft = createMessageDraft('你好', 3)
   assert.ok(draft.clientMessageId.length <= 64)
   await check(() => chat.sendMessage(12, draft), 'POST', '/conversations/12/messages', draft)

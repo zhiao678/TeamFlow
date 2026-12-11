@@ -13,6 +13,13 @@ declare module 'vue' {
   export interface GlobalComponents {
     AppHeader: typeof import('./src/components/layout/AppHeader.vue')['default']
     AppSidebar: typeof import('./src/components/layout/AppSidebar.vue')['default']
+    ChatAttachmentPlaceholder: typeof import('./src/components/conversation/ChatAttachmentPlaceholder.vue')['default']
+    ChatComposer: typeof import('./src/components/conversation/ChatComposer.vue')['default']
+    ChatImageDraftBar: typeof import('./src/components/conversation/ChatImageDraftBar.vue')['default']
+    ChatImageLightbox: typeof import('./src/components/conversation/ChatImageLightbox.vue')['default']
+    ChatMessageAttachments: typeof import('./src/components/conversation/ChatMessageAttachments.vue')['default']
+    ChatMessageItem: typeof import('./src/components/conversation/ChatMessageItem.vue')['default']
+    ChatOutgoingItem: typeof import('./src/components/conversation/ChatOutgoingItem.vue')['default']
     ElAvatar: typeof import('element-plus/es')['ElAvatar']
     ElButton: typeof import('element-plus/es')['ElButton']
     ElEmpty: typeof import('element-plus/es')['ElEmpty']
