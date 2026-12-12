@@ -203,7 +203,7 @@ CREATE TABLE message (
     content VARCHAR(2000) NOT NULL,
     message_type VARCHAR(20) NOT NULL DEFAULT 'TEXT',
     status VARCHAR(20) NOT NULL DEFAULT 'VISIBLE',
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE (conversation_id, id),
     UNIQUE (conversation_id, sender_id, client_message_id),
     CHECK (CHAR_LENGTH(TRIM(content)) > 0),
@@ -227,7 +227,7 @@ CREATE TABLE conversation_attachment (
     width INT NOT NULL,
     height INT NOT NULL,
     status VARCHAR(20) NOT NULL DEFAULT 'UPLOADED',
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     attached_at TIMESTAMP,
     object_deleted_at TIMESTAMP,
     UNIQUE (conversation_id, uploader_id, client_upload_id),
@@ -241,12 +241,14 @@ CREATE TABLE conversation_attachment (
     FOREIGN KEY (uploader_id) REFERENCES `user` (id)
 );
 
+CREATE INDEX idx_conversation_attachment_cleanup ON conversation_attachment (status, created_at, id);
+
 CREATE TABLE message_attachment (
     conversation_id BIGINT NOT NULL,
     message_id BIGINT NOT NULL,
     attachment_id BIGINT NOT NULL,
     sort_order INT NOT NULL,
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (conversation_id, message_id, sort_order),
     UNIQUE (attachment_id),
     CHECK (sort_order BETWEEN 0 AND 8),

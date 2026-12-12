@@ -1,5 +1,7 @@
 # 图片消息后端交接
 
+12 月 12 日更新见[聊天图片消息稳定性后端交接](chat-image-message-hardening-handoff.md)，包含群聊重试修复、并发回滚测试和隔离迁移验证。
+
 2026 年 12 月 6 日。基于 `main` 的 `77dc74b`，交付分支为 `feat/backend/chat-image-messages`。字段与限制沿用仓库的[聊天优化交接约定](chat-optimization-handoff.md)。
 
 ## 已完成

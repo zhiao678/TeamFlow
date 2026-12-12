@@ -242,7 +242,9 @@ public class ConversationServiceImpl implements ConversationService {
                     .sorted()
                     .toList();
             for (Long recruitmentId : recruitmentIds) {
-                if (recruitmentMapper.selectForUpdate(recruitmentId) == null) {
+                // Keep lock ordering, but validate an optional source only after checking for a replay.
+                if (recruitmentMapper.selectForUpdate(recruitmentId) == null
+                        && recruitmentId.equals(current.getRecruitmentId())) {
                     throw new BusinessException(ErrorCode.DATA_NOT_FOUND, "recruitment not found");
                 }
             }
