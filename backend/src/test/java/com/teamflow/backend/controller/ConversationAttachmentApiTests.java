@@ -23,6 +23,7 @@ import java.io.ByteArrayOutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Base64;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
@@ -132,6 +133,131 @@ class ConversationAttachmentApiTests {
     }
 
     @Test
+    void validatesSupportedImageFormatsAgainstContentNotDeclaredMimeType() throws Exception {
+        Account owner = register("format-owner", "Format Owner");
+        Account member = register("format-member", "Format Member");
+        long conversationId = createPrivateConversation(owner, member);
+
+        uploadWithBytes(conversationId, owner, "photo.jpg", "text/plain", jpegBytes())
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.contentType").value("image/jpeg"));
+        uploadWithBytes(conversationId, owner, "photo.png", "application/octet-stream", ONE_PIXEL_PNG)
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.contentType").value("image/png"));
+        uploadWithBytes(conversationId, owner, "photo.webp", "image/png", webpBytes())
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.contentType").value("image/webp"));
+    }
+
+    @Test
+    void validatesRequiredUploadPartsUuidAndAuthentication() throws Exception {
+        Account owner = register("required-owner", "Required Owner");
+        Account member = register("required-member", "Required Member");
+        long conversation = createPrivateConversation(owner, member);
+        mockMvc.perform(multipart("/api/conversations/{id}/attachments", conversation)
+                        .param("clientUploadId", UUID.randomUUID().toString())
+                        .header("Authorization", bearer(owner.token())))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value(40000));
+        mockMvc.perform(multipart("/api/conversations/{id}/attachments", conversation)
+                        .file(new MockMultipartFile("file", "pixel.png", "image/png", ONE_PIXEL_PNG))
+                        .param("clientUploadId", "not-a-uuid").header("Authorization", bearer(owner.token())))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value(40000));
+        mockMvc.perform(multipart("/api/conversations/{id}/attachments", conversation)
+                        .file(new MockMultipartFile("file", "pixel.png", "image/png", ONE_PIXEL_PNG))
+                        .param("clientUploadId", UUID.randomUUID().toString()))
+                .andExpect(status().isUnauthorized()).andExpect(jsonPath("$.code").value(40100));
+    }
+
+    @Test
+    void rejectsDamagedOversizedAndOver20MegapixelImages() throws Exception {
+        Account owner = register("invalid-format-owner", "Invalid Format Owner");
+        Account member = register("invalid-format-member", "Invalid Format Member");
+        long conversationId = createPrivateConversation(owner, member);
+
+        uploadWithBytes(conversationId, owner, "damaged.png", "image/png",
+                "\u0089PNG\r\n\u001a\nnot-a-real-png".getBytes(java.nio.charset.StandardCharsets.ISO_8859_1))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(40000));
+        uploadWithBytes(conversationId, owner, "too-large.bin", "image/png",
+                new byte[10 * 1024 * 1024 + 1])
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(40000));
+        uploadWithBytes(conversationId, owner, "too-many-pixels.png", "image/png", oversizedPngBytes())
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(40000));
+        // This has a valid RIFF length, VP8L signature and dimensions but no coded pixels.
+        byte[] headerOnlyWebp = Arrays.copyOf(webpBytes(), 26);
+        java.nio.ByteBuffer.wrap(headerOnlyWebp).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                .putInt(4, 18).putInt(16, 5);
+        uploadWithBytes(conversationId, owner, "broken.webp", "image/webp", headerOnlyWebp)
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(40000));
+        uploadWithBytes(conversationId, owner, "broken.jpg", "image/jpeg", Arrays.copyOf(jpegBytes(), 30))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(40000));
+        uploadWithBytes(conversationId, owner, "fake.png", "image/png", NOT_AN_IMAGE)
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(40000));
+        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM conversation_attachment WHERE conversation_id = ?",
+                Integer.class, conversationId)).isZero();
+    }
+
+    @Test
+    void rejectsExpiredUploadKeyAndScopesIdempotencyToUploaderAndConversation() throws Exception {
+        Account owner = register("scope-owner", "Scope Owner");
+        Account member = register("scope-member", "Scope Member");
+        Account other = register("scope-other", "Scope Other");
+        long conversationId = createPrivateConversation(owner, member);
+        long otherConversation = createPrivateConversation(owner, other);
+        String uuid = UUID.randomUUID().toString();
+        for (var target : List.of(new long[]{conversationId, owner.id()},
+                new long[]{conversationId, member.id()}, new long[]{otherConversation, owner.id()})) {
+            Account uploader = target[1] == owner.id() ? owner : member;
+            mockMvc.perform(multipart("/api/conversations/{id}/attachments", target[0])
+                            .file(new MockMultipartFile("file", "pixel.png", "image/png", ONE_PIXEL_PNG))
+                            .param("clientUploadId", uuid).header("Authorization", bearer(uploader.token())))
+                    .andExpect(status().isCreated());
+        }
+        jdbcTemplate.update("UPDATE conversation_attachment SET status = 'EXPIRED' WHERE conversation_id = ? AND uploader_id = ?",
+                conversationId, owner.id());
+        sqlSessionTemplate.clearCache();
+        mockMvc.perform(multipart("/api/conversations/{id}/attachments", conversationId)
+                        .file(new MockMultipartFile("file", "pixel.png", "image/png", ONE_PIXEL_PNG))
+                        .param("clientUploadId", uuid).header("Authorization", bearer(owner.token())))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value(40900));
+        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM conversation_attachment WHERE client_upload_id = ?",
+                Integer.class, uuid)).isEqualTo(3);
+    }
+
+    @Test
+    void teamReadAndUploadRecheckBothMembershipsForLeftAndRemovedMembers() throws Exception {
+        Account owner = register("read-team-owner", "Read Team Owner");
+        Account member = register("read-team-member", "Read Team Member");
+        TeamChat team = createTeamConversation(owner, member);
+        long attachment = uploadPhoto(team.conversationId(), owner, "team.png");
+        sendMessage(team.conversationId(), owner, "read-team-image", "", List.of(attachment))
+                .andExpect(status().isCreated());
+        for (String state : List.of("LEFT", "REMOVED")) {
+            for (String table : List.of("team_member", "conversation_member")) {
+                jdbcTemplate.update("UPDATE team_member SET status = 'ACTIVE', left_at = NULL WHERE recruitment_id = ? AND user_id = ?",
+                        team.recruitmentId(), member.id());
+                jdbcTemplate.update("UPDATE conversation_member SET status = 'ACTIVE', left_at = NULL WHERE conversation_id = ? AND user_id = ?",
+                        team.conversationId(), member.id());
+                String identityColumn = table.equals("team_member") ? "recruitment_id" : "conversation_id";
+                long identity = table.equals("team_member") ? team.recruitmentId() : team.conversationId();
+                jdbcTemplate.update("UPDATE " + table + " SET status = ?, left_at = CURRENT_TIMESTAMP WHERE "
+                        + identityColumn + " = ? AND user_id = ?", state, identity, member.id());
+                sqlSessionTemplate.clearCache();
+                mockMvc.perform(get("/api/conversation-attachments/{id}/content", attachment)
+                                .header("Authorization", bearer(member.token())))
+                        .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value(40300));
+                uploadWithBytes(team.conversationId(), member, "denied.png", "image/png", ONE_PIXEL_PNG)
+                        .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value(40300));
+            }
+        }
+    }
+
+    @Test
     void attachedImageCanOnlyBeReadByActiveConversationMembers() throws Exception {
         Account owner = register("attachment-owner-3", "Attachment Owner 3");
         Account member = register("attachment-member-3", "Attachment Member 3");
@@ -166,6 +292,25 @@ class ConversationAttachmentApiTests {
         sqlSessionTemplate.clearCache();
         mockMvc.perform(get("/api/conversation-attachments/" + attachmentId + "/content")
                         .header("Authorization", bearer(member.token())))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(40300));
+    }
+
+    @Test
+    void blockedPrivateMemberCannotUploadButCanStillReadHistoryLikeTextMessages() throws Exception {
+        Account owner = register("blocked-owner", "Blocked Owner");
+        Account member = register("blocked-member", "Blocked Member");
+        long conversationId = createPrivateConversation(owner, member);
+        long attachmentId = uploadPhoto(conversationId, owner, "blocked.png");
+        sendMessage(conversationId, owner, "blocked-image", "", List.of(attachmentId))
+                .andExpect(status().isCreated());
+
+        jdbcTemplate.update("INSERT INTO user_block (blocker_id, blocked_id) VALUES (?, ?)", member.id(), owner.id());
+        sqlSessionTemplate.clearCache();
+        mockMvc.perform(get("/api/conversation-attachments/" + attachmentId + "/content")
+                        .header("Authorization", bearer(member.token())))
+                .andExpect(status().isOk());
+        uploadWithBytes(conversationId, member, "blocked.png", "image/png", ONE_PIXEL_PNG)
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value(40300));
     }
@@ -436,6 +581,14 @@ class ConversationAttachmentApiTests {
         return read(response).path("data").path("id").asLong();
     }
 
+    private ResultActions uploadWithBytes(long conversationId, Account uploader, String filename,
+                                          String contentType, byte[] bytes) throws Exception {
+        return mockMvc.perform(multipart("/api/conversations/{id}/attachments", conversationId)
+                .file(new MockMultipartFile("file", filename, contentType, bytes))
+                .param("clientUploadId", UUID.randomUUID().toString())
+                .header("Authorization", bearer(uploader.token())));
+    }
+
     private ResultActions sendMessage(long conversationId, Account sender, String clientMessageId,
                                       String message, List<Long> attachmentIds) throws Exception {
         var request = objectMapper.createObjectNode().put("clientMessageId", clientMessageId).put("content", message);
@@ -505,6 +658,28 @@ class ConversationAttachmentApiTests {
             ImageIO.write(image, "png", output);
             return output.toByteArray();
         }
+    }
+
+    private byte[] jpegBytes() throws Exception {
+        BufferedImage image = new BufferedImage(2, 3, BufferedImage.TYPE_INT_RGB);
+        image.setRGB(0, 0, 0xff00ff);
+        try (ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+            ImageIO.write(image, "jpeg", output);
+            return output.toByteArray();
+        }
+    }
+
+    private byte[] oversizedPngBytes() throws Exception {
+        BufferedImage image = new BufferedImage(4473, 4473, BufferedImage.TYPE_BYTE_GRAY);
+        try (ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+            ImageIO.write(image, "png", output);
+            return output.toByteArray();
+        }
+    }
+
+    private byte[] webpBytes() {
+        return Base64.getDecoder().decode(
+                "UklGRj4AAABXRUJQVlA4TDIAAAAvD8ADEAoFbRs5YJ/k87vxE0DUnqLkpuv9nwC2jsvM5URySxFwzycsyb30B/TYAhVbAQ==");
     }
 
     private record Account(Long id, String token) {

@@ -39,11 +39,12 @@
 ```sql
 USE teamflow_recruitment;
 SOURCE database/migrations/20261206-message-type.sql;
+SOURCE database/migrations/20261211-attachment-object-cleanup.sql;
 ```
 
 ## 验证结果
 
-Java 17 下 Maven `verify` 通过，36 项后端测试全部成功并完成打包。覆盖私聊纯图片、群聊图文、按序回传、历史分页与增量查询、重复发送、缺失和跨会话附件、附件数量与大小限制，以及成员退出或被移除后的撤权。H2 schema 另行验证了历史写入默认 `TEXT`、新类型约束与原正文字段约束。
+Java 17 下 Maven `clean verify` 通过，45 项后端测试全部成功并完成打包。除消息关联覆盖外，附件加固测试覆盖 JPEG/PNG/WEBP 内容识别、伪造 MIME、损坏文件、大小与像素上限、上传幂等、成员撤权、本地路径校验、数据库失败回滚和过期对象清理重试。H2 schema 另行验证了历史写入默认 `TEXT`、新类型约束与原正文字段约束。
 
 隔离的 MySQL 8.0.18 实例上，增量迁移和全量初始化均分别执行两次。增量升级保留历史消息字段和中文正文，默认值、类型和正文约束均通过验证。SQL 验证同时覆盖附件排序、唯一绑定、跨会话外键和事务回滚。
 

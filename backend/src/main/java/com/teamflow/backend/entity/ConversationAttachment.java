@@ -27,4 +27,5 @@ public class ConversationAttachment {
     private String status;
     private LocalDateTime createdAt;
     private LocalDateTime attachedAt;
+    private LocalDateTime objectDeletedAt;
 }

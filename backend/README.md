@@ -45,6 +45,7 @@ SOURCE C:/path/to/TeamFlow/database/migrations/20261127-project-foundation.sql;
 SOURCE C:/path/to/TeamFlow/database/migrations/20261128-project-task.sql;
 SOURCE C:/path/to/TeamFlow/database/migrations/20261204-conversation-attachments.sql;
 SOURCE C:/path/to/TeamFlow/database/migrations/20261206-message-type.sql;
+SOURCE C:/path/to/TeamFlow/database/migrations/20261211-attachment-object-cleanup.sql;
 ```
 
 完整初始化脚本 `database/recruitment-init.sql` 会删除并重建数据库中的同名开发表，用于可重置开发库。增量脚本保留已有数据。项目 foundation migration 创建 `project` 与 `project_member`，不会迁移或删除旧 `teamflow` 数据库。

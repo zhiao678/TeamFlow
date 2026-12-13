@@ -122,6 +122,7 @@ final class ImageMetadataInspector {
             if ("VP8X".equals(chunk) && chunkSize >= 10) {
                 width = readUnsigned24LittleEndian(bytes, dataStart + 4) + 1;
                 height = readUnsigned24LittleEndian(bytes, dataStart + 7) + 1;
+                validateDimensions(width, height);
             } else if ("VP8L".equals(chunk) && chunkSize >= 5) {
                 if ((bytes[dataStart] & 0xff) != 0x2f) {
                     throw invalid("invalid WEBP lossless header");

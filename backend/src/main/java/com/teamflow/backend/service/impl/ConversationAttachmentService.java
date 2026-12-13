@@ -238,15 +238,12 @@ public class ConversationAttachmentService {
     }
 
     private void verifyDecodable(byte[] bytes, ImageMetadataInspector.ImageMetadata metadata) {
-        if ("image/webp".equals(metadata.contentType())) {
-            return;
-        }
         try (ByteArrayInputStream input = new ByteArrayInputStream(bytes)) {
             BufferedImage decoded = ImageIO.read(input);
             if (decoded == null || decoded.getWidth() != metadata.width() || decoded.getHeight() != metadata.height()) {
                 throw new BusinessException(ErrorCode.INVALID_REQUEST, "image data is invalid");
             }
-        } catch (IOException exception) {
+        } catch (IOException | RuntimeException exception) {
             throw new BusinessException(ErrorCode.INVALID_REQUEST, "image data is invalid");
         }
     }
@@ -270,7 +267,7 @@ public class ConversationAttachmentService {
         try {
             storage.delete(storageKey);
         } catch (IOException ignored) {
-            // Scheduled cleanup retries expired or otherwise abandoned objects.
+            // Rollback cleanup is best effort; no committed metadata exists for this object.
         }
     }
 
