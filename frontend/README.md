@@ -2,30 +2,26 @@
 
 ## 技术栈
 
-暂定为 Vue3 + Vite  
-
 完整技术栈：Vue 3、TypeScript、Vite、Vue Router、Pinia 和 Element Plus。
 
 ## 相关指引
 
 ### 队伍与聊天公共约定
 
-本周新增页面统一使用 [队伍与聊天接入约定](docs/team-chat-foundation.md) 中的路由、类型、API 和刷新方法。
-会话列表、通用聊天、我的队伍、我的退出申请和负责人转交已接入；负责人管理页完成后在 `createTeamRoutes` 接入，不注册空业务页。
-成员侧实现、接口和三账号验收见 [我的队伍与成员侧交付说明](docs/team-member-side-completion.md)。
+会话列表、私聊和队伍群聊、我的队伍、退出申请、负责人转交与队伍管理均已接入。[队伍与聊天路由](src/router/team-routes.ts)
 可运行 `node scripts/check-team-foundation.mjs` 做本地契约检查。
 
 聊天支持历史分页、4 秒增量短轮询、同编号失败重试、可见视口已读及独立聊天未读数。
-图片消息按 [聊天优化交接约定](../docs/chat-optimization-handoff.md) 接入。发送层使用
-`createMessageDraft(content, sourceRecruitmentId, attachmentIds)` 创建一次发送快照，
-重试复用原草稿。图片上传完成后，按选择顺序传入附件 ID。等待后端消息关联接口期间，
-聊天输入区仍只提交文字。可运行 `node scripts/check-chat.mjs` 检查本地发送和读取契约。
+私聊和队伍群都支持文字、纯图、图文及多图消息。图片全部上传后按选择顺序发送，历史图片通过鉴权请求读取。
+已有开发库请按顺序检查附件表和消息类型迁移。[图片消息后端交接](../docs/chat-image-messages-backend-handoff.md)
+
+运行 `node scripts/check-chat.mjs` 和 `node scripts/check-chat-attachments.mjs` 检查消息与附件逻辑。
+[聊天界面与滚动](docs/chat-ui-scroll-handoff.md) · [图片上传与预览](docs/chat-image-attachments-handoff.md) · [真实联调记录](docs/chat-acceptance.md)
 
 ### 站内通知
 
-通知中心、未读数和已读操作已接入真实后端，本周事件与跳转见 [通知接入说明](docs/chat-notification-integration.md)。
+通知中心、未读数和已读操作已接入真实后端。各类通知的跳转目标见 [通知路由规则](src/utils/notification-target.ts)。
 申请和审核操作成功后，可调用 `useNotificationsStore().refreshUnreadCount()` 刷新全局未读数。
-我的申请页面尚未注册时，结果通知只展示内容并提示入口待接入；不会跳转到不存在的页面。
 可运行 `node scripts/check-notifications.mjs` 进行本地契约回归，仍需真实后端和两个账号完成跨模块验收。
 
 ### 当前页面与真实接口
@@ -34,7 +30,7 @@
   刷新后通过 `GET /api/users/me` 恢复身份；网络失败不会主动清除 Token。
 - `/profile` 支持查看和修改昵称、头像 URL、院系、年级和简介。技能通过 `GET /api/tags` 选择，并通过资料接口的 `tagIds` 保存。
 - 首页、品牌链接和无指定回跳地址的登录进入招募大厅。侧栏按招募、队伍与沟通、项目协作和个人分组。
-- 项目列表和项目详情需要登录。项目内任务页签暂时展示功能筹备提示，等待新版任务接口。
+- 项目列表和项目详情需要登录。项目内任务页签支持任务筛选、分页、统计和按角色管理任务。
 - `/notifications` 为真实通知中心，需要登录；支持分页、全部/未读筛选、单条及全部已读。
   顶部通知入口显示服务端全局 `unreadCount`，获取失败时显示未知值。
 - 退出先调用 `POST /api/auth/logout`，无论请求成功或失败都清理本地身份；无状态 JWT 的旧 Token 不会因此立即在服务端失效。
@@ -48,7 +44,7 @@
 正式部署使用 History 路由，需要服务器将前端页面路径回退到 `index.html`。
 
 验收：从首页进入招募大厅，注册或登录后刷新保持身份，修改资料并检查顶部昵称，最后退出。
-检查项目子页的导航选中态和窄屏菜单，确认项目任务占位页不会发起任务请求。
+检查项目子页的导航选中态和窄屏菜单，确认任务列表和统计随筛选条件更新。
 另外检查错误密码、过期 Token、接口失败重试和通知分页、已读和未读数同步。
 可运行 `node scripts/check-auth.mjs` 验证前端鉴权逻辑；该脚本使用临时本地契约服务，
 不代表真实后端联调通过。
@@ -73,7 +69,7 @@
 - 草稿允许编辑全部字段；招募中只提交 `description/requirements/tagIds/deadlineAt/maxMembers`，核心字段只读；已成队和已关闭不可编辑。
 - 删除草稿会确认后调用 `DELETE /api/recruitments/{id}`，失败保留记录；发布和关闭使用正式接口。
 - 技能标签最多 20 项，取消全部选择并保存可清空。旧技能名称无法唯一匹配选项时保留原值，避免错误覆盖。
-- 申请与收藏已接入真实接口：大厅/详情收藏、我的收藏、详情申请与撤回、我的申请历史。实现与验收见 [招募发现与申请人交付说明](docs/recruitment-discovery-applicant-completion.md)。群聊与私聊已提供通用页面，详情联系入口由成员侧模块接入。
+- 申请与收藏支持大厅和详情收藏、我的收藏、详情申请与撤回、我的申请历史。招募详情提供联系负责人及队伍群入口。
 
 招募验收：检查 Network 中大厅查询参数和分页结果；返回列表保留筛选；
 创建草稿 → 编辑 → 发布 → 招募中受限编辑 → 关闭；另建草稿测试删除及失败反馈。

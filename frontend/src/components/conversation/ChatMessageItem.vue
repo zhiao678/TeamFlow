@@ -30,11 +30,12 @@ const showImageFallback = computed(
 </script>
 
 <template>
-  <div class="chat-message-wrap" :data-message-id="message.id">
+  <div class="chat-message-wrap">
     <div v-if="showDateDivider && dateLabel" class="chat-date-divider" role="separator">
       <span>{{ dateLabel }}</span>
     </div>
-    <article class="chat-message-row" :class="{ 'is-mine': isMine }">
+    <!-- 同日历史插入后日期条会消失，滚动锚点应跟随消息行。 -->
+    <article class="chat-message-row" :class="{ 'is-mine': isMine }" :data-message-id="message.id">
       <span class="chat-avatar" :class="{ 'is-mine': isMine }" aria-hidden="true">{{
         avatarChar
       }}</span>

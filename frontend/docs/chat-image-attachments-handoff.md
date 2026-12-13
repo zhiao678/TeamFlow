@@ -1,8 +1,8 @@
 # 图片上传与预览交接
 
-## 开发起点
+## 当前实现
 
-从 `feat/frontend/chat-optimization` 的 `9d4b24a` 开始。后端上传和鉴权读取接口已合入，消息关联仍待交付。可以先做图片选择、校验、缩略图和上传联调。发送图片与读取真实历史附件等消息关联接口就绪后联合验收。图片读接口要求附件已经关联到消息。[正式接口与验收约定](../../docs/chat-optimization-handoff.md) · [附件迁移](../../database/migrations/20261204-conversation-attachments.sql)
+私聊和队伍群聊已接入上传、消息关联和鉴权读取。上传后的本地缩略图用于草稿预览，附件和消息关联后可通过内容接口读取。已有开发库按顺序应用缺少的迁移。[附件迁移](../../database/migrations/20261204-conversation-attachments.sql) · [消息类型迁移](../../database/migrations/20261206-message-type.sql) · [后端交接](../../docs/chat-image-messages-backend-handoff.md)
 
 本模块负责图片草稿和附件预览组件。聊天页面负责人负责放置组件和处理滚动；发送层负责消息快照、请求和失败重试。见 [聊天界面与滚动交接](chat-ui-scroll-handoff.md)。
 
@@ -18,7 +18,7 @@
 
 - 全部上传完成后把有序附件 ID 交给发送层，由 `createMessageDraft(content, sourceRecruitmentId, attachmentIds)` 建立一次快照，再调用 `chat.send(draft)`。纯图片使用空字符串正文，纯文字沿用现有请求。
 - 上传失败重试沿用 `clientUploadId`。消息发送失败保留原文字和图片，重试复用原 `clientMessageId` 和附件 ID；发送回执或轮询确认后再清理草稿。
-- 由服务端返回 `messageType` 和 `attachments`。当前共享 `MessageAttachment` 将 `sortOrder` 声明为可选，接入时确认后端是否返回该字段，或已保证数组顺序。[发送快照](../src/utils/conversation-messages.ts) · [消息类型](../src/types/conversation.ts)
+- 服务端返回 `messageType` 和按发送顺序排列的 `attachments`。当前响应可直接按数组顺序展示。相同消息编号重试时，正文、来源招募、附件 ID 和顺序都要保持一致，换序会引发 `40900`。[发送快照](../src/utils/conversation-messages.ts) · [消息类型](../src/types/conversation.ts)
 
 ## 历史图片与预览
 
@@ -29,6 +29,6 @@
 ## 验收
 
 - 用真实上传接口验证三种文件格式、大小限制、同 UUID 重试、快速重复操作及一次上传失败不影响其他草稿。
-- 消息关联就绪后，用私聊和队伍群验收纯图、图文、多图顺序、刷新后的历史附件及增量轮询附件。验证发送失败后重试时附件 ID 和消息 ID 保持一致。
+- 私聊和队伍群已验证纯图、图文、多图顺序、刷新后的历史附件及增量轮询附件。私聊已验证失败重试沿用原请求体。[验收记录](chat-acceptance.md)
 - 验证图片放大、加载失败和重试、不同会话间的隔离以及退出或移除后读取图片返回 `403`。离开会话后检查请求和 Blob URL 已清理。
-- 运行 `npm run build`、`npm run lint:check`、`npm run format:check` 和 `node scripts/check-chat.mjs`。
+- 运行 `npm run build`、`npm run lint:check`、`npm run format:check`、`node scripts/check-chat.mjs` 和 `node scripts/check-chat-attachments.mjs`。
