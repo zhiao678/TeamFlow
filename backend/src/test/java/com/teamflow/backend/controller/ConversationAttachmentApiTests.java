@@ -33,6 +33,7 @@ import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -230,11 +231,12 @@ class ConversationAttachmentApiTests {
     }
 
     @Test
-    void teamReadAndUploadRecheckBothMembershipsForLeftAndRemovedMembers() throws Exception {
+    void teamReadUploadAndSendRecheckBothMembershipsForLeftAndRemovedMembers() throws Exception {
         Account owner = register("read-team-owner", "Read Team Owner");
         Account member = register("read-team-member", "Read Team Member");
         TeamChat team = createTeamConversation(owner, member);
         long attachment = uploadPhoto(team.conversationId(), owner, "team.png");
+        long pending = uploadPhoto(team.conversationId(), member, "pending.png");
         sendMessage(team.conversationId(), owner, "read-team-image", "", List.of(attachment))
                 .andExpect(status().isCreated());
         for (String state : List.of("LEFT", "REMOVED")) {
@@ -252,6 +254,8 @@ class ConversationAttachmentApiTests {
                                 .header("Authorization", bearer(member.token())))
                         .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value(40300));
                 uploadWithBytes(team.conversationId(), member, "denied.png", "image/png", ONE_PIXEL_PNG)
+                        .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value(40300));
+                sendMessage(team.conversationId(), member, "denied", "", List.of(pending))
                         .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value(40300));
             }
         }
@@ -297,16 +301,25 @@ class ConversationAttachmentApiTests {
     }
 
     @Test
-    void blockedPrivateMemberCannotUploadButCanStillReadHistoryLikeTextMessages() throws Exception {
+    void privateBlockPreventsUploadsSendsAndReplaysButPreservesHistory() throws Exception {
         Account owner = register("blocked-owner", "Blocked Owner");
         Account member = register("blocked-member", "Blocked Member");
         long conversationId = createPrivateConversation(owner, member);
         long attachmentId = uploadPhoto(conversationId, owner, "blocked.png");
+        long pending = uploadPhoto(conversationId, member, "pending.png");
         sendMessage(conversationId, owner, "blocked-image", "", List.of(attachmentId))
                 .andExpect(status().isCreated());
 
         jdbcTemplate.update("INSERT INTO user_block (blocker_id, blocked_id) VALUES (?, ?)", member.id(), owner.id());
         sqlSessionTemplate.clearCache();
+        sendMessage(conversationId, owner, "blocked-image", "", List.of(attachmentId))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(40300));
+        sendMessage(conversationId, member, "blocked-new", "", List.of(pending))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(40300));
+        assertThat(jdbcTemplate.queryForObject("SELECT status FROM conversation_attachment WHERE id = ?",
+                String.class, pending)).isEqualTo("UPLOADED");
         mockMvc.perform(get("/api/conversation-attachments/" + attachmentId + "/content")
                         .header("Authorization", bearer(member.token())))
                 .andExpect(status().isOk());
@@ -544,6 +557,93 @@ class ConversationAttachmentApiTests {
                 String.class, unsentId)).isEqualTo("UPLOADED");
     }
 
+    @Test
+    void privateMixedRetryCountsOnceAndReadPositionCannotMoveBackwards() throws Exception {
+        Account owner = register("mixed-sender", "Sender");
+        Account member = register("mixed-reader", "Reader");
+        long id = createPrivateConversation(owner, member);
+        String text = mockMvc.perform(post("/api/conversations/{id}/messages", id)
+                        .header("Authorization", bearer(owner.token()))
+                        .contentType("application/json")
+                        .content("{\"clientMessageId\":\"legacy-client\",\"content\":\"hello\"}"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.messageType").value("TEXT"))
+                .andExpect(jsonPath("$.data.attachments", hasSize(0)))
+                .andReturn().getResponse().getContentAsString();
+        long textId = read(text).path("data").path("id").asLong();
+        var ids = List.of(uploadPhoto(id, owner, "caption.png"));
+        String mixed = sendMessage(id, owner, "caption", "preview", ids)
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.messageType").value("MIXED"))
+                .andReturn().getResponse().getContentAsString();
+        long mixedId = read(mixed).path("data").path("id").asLong();
+        sendMessage(id, owner, "caption", "preview", ids)
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.id").value(mixedId));
+        sendMessage(id, owner, "caption", "edited", ids)
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(40900));
+        mockMvc.perform(get("/api/conversations/{id}/messages", id)
+                        .header("Authorization", bearer(member.token()))
+                        .param("afterMessageId", Long.toString(textId)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.records", hasSize(1)))
+                .andExpect(jsonPath("$.data.records[0].id").value(mixedId))
+                .andExpect(jsonPath("$.data.unreadCount").value(2));
+        for (long cursor : List.of(mixedId, textId)) {
+            mockMvc.perform(patch("/api/conversations/{id}/read", id)
+                            .header("Authorization", bearer(member.token()))
+                            .contentType("application/json")
+                            .content("{\"lastReadMessageId\":" + cursor + "}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.lastReadMessageId").value(mixedId))
+                    .andExpect(jsonPath("$.data.unreadCount").value(0));
+        }
+    }
+
+    @Test
+    void teamImagesKeepRequestOrderAndRejectSourceChangesOnRetry() throws Exception {
+        Account owner = register("image-leader", "Leader");
+        Account member = register("image-member", "Member");
+        TeamChat team = createTeamConversation(owner, member);
+        long id = team.conversationId();
+        String text = sendMessage(id, owner, "before-photos", "hello", List.of())
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        String cursor = read(text).path("data").path("id").asText();
+        long first = uploadPhoto(id, member, "first.png");
+        long second = uploadPhoto(id, member, "second.png");
+        var ids = List.of(second, first);
+        String sent = sendMessage(id, member, "photos", "", ids, team.recruitmentId())
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.messageType").value("IMAGE"))
+                .andExpect(jsonPath("$.data.sourceRecruitmentId").value(team.recruitmentId()))
+                .andExpect(jsonPath("$.data.attachments[0].id").value(second))
+                .andExpect(jsonPath("$.data.attachments[1].id").value(first))
+                .andReturn().getResponse().getContentAsString();
+        long messageId = read(sent).path("data").path("id").asLong();
+        for (var query : List.of(get("/api/conversations/{id}/messages", id).param("page", "2").param("pageSize", "1"),
+                get("/api/conversations/{id}/messages", id).param("afterMessageId", cursor))) {
+            mockMvc.perform(query.header("Authorization", bearer(owner.token())))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.records", hasSize(1)))
+                    .andExpect(jsonPath("$.data.records[0].id").value(messageId))
+                    .andExpect(jsonPath("$.data.records[0].attachments[0].id").value(second))
+                    .andExpect(jsonPath("$.data.records[0].attachments[1].id").value(first));
+        }
+        sendMessage(id, member, "photos", "", ids, team.recruitmentId())
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.id").value(messageId));
+        sendMessage(id, member, "photos", "", ids)
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(40900));
+        sendMessage(id, member, "photos", "", ids, Long.MAX_VALUE)
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(40900));
+        sendMessage(id, member, "new-key", "", ids, Long.MAX_VALUE)
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value(40400));
+    }
+
     private TeamChat createTeamConversation(Account owner, Account member) throws Exception {
         String recruitmentResponse = mockMvc.perform(post("/api/recruitments")
                         .header("Authorization", bearer(owner.token()))
@@ -591,7 +691,15 @@ class ConversationAttachmentApiTests {
 
     private ResultActions sendMessage(long conversationId, Account sender, String clientMessageId,
                                       String message, List<Long> attachmentIds) throws Exception {
+        return sendMessage(conversationId, sender, clientMessageId, message, attachmentIds, null);
+    }
+
+    private ResultActions sendMessage(long conversationId, Account sender, String clientMessageId,
+                                      String message, List<Long> attachmentIds, Long sourceId) throws Exception {
         var request = objectMapper.createObjectNode().put("clientMessageId", clientMessageId).put("content", message);
+        if (sourceId != null) {
+            request.put("sourceRecruitmentId", sourceId);
+        }
         request.set("attachmentIds", objectMapper.valueToTree(attachmentIds));
         return mockMvc.perform(post("/api/conversations/{id}/messages", conversationId)
                 .header("Authorization", bearer(sender.token()))
